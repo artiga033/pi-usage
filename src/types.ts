@@ -297,12 +297,38 @@ export interface MinimaxAccountUsage {
 
 export type MinimaxUsage = MinimaxTokenPlanUsage | MinimaxAccountUsage;
 
+/** Parsed Xiaomi MiMo pay-as-you-go wallet balance (`GET /v1/platform/balance`). */
+export interface XiaomiBalance {
+	/** `total_available`: cash + gift + available credit, with frozen funds added back. */
+	availableBalance: number;
+	currency: string;
+	cashBalance?: number;
+	giftBalance?: number;
+	frozenBalance?: number;
+	creditAvailable?: number;
+	/** Provider-side availability flag; false means the balance is too low for API calls. */
+	available: boolean;
+}
+
+/** Cached Xiaomi MiMo pay-as-you-go balance accounting. Token Plan quota is reported as a subscription. */
+export interface XiaomiUsage {
+	availableBalance?: number;
+	currency?: string;
+	cashBalance?: number;
+	giftBalance?: number;
+	frozenBalance?: number;
+	creditAvailable?: number;
+	available?: boolean;
+	error?: string;
+}
+
 /** Cached usage of every provider, as consumed by the report/widget/footer renderers. */
 export interface UsageSnapshot {
 	openrouter?: OpenRouterUsage;
 	deepseek?: DeepSeekUsage;
 	moonshots?: MoonshotUsage[];
 	minimax?: MinimaxUsage[];
+	xiaomi?: XiaomiUsage;
 	codex?: CodexUsage;
 	anthropic?: AnthropicUsage;
 	copilot?: CopilotUsage;

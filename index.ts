@@ -18,10 +18,11 @@
  *   DeepSeek:     Uses resolved pi auth for read-only account balance accounting
  *   Moonshot:     Uses resolved pi auth for read-only Moonshot/Kimi balance accounting
  *   MiniMax:      Uses resolved pi auth for M Plan/Token Plan quota or PAYG balance
+ *   Xiaomi:       Uses resolved pi auth for MiMo Token Plan credits and PAYG balance
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { AnthropicUsage, CodexUsage, CopilotUsage, DeepSeekUsage, MinimaxUsage, MoonshotUsage, OpenCodeGoUsage, OpenRouterUsage, RefreshTrigger, SubscriptionUsage, UsageContext, UsageSnapshot } from "./src/types.ts";
+import type { AnthropicUsage, CodexUsage, CopilotUsage, DeepSeekUsage, MinimaxUsage, MoonshotUsage, OpenCodeGoUsage, OpenRouterUsage, RefreshTrigger, SubscriptionUsage, UsageContext, UsageSnapshot, XiaomiUsage } from "./src/types.ts";
 import {
 	ANTHROPIC_PROVIDER,
 	AUTO_REFRESH_MINUTES,
@@ -44,6 +45,7 @@ import { checkOpenRouterUsage, getOpenRouterAuth, OPENROUTER_PROVIDER } from "./
 import { checkDeepSeekUsage, getDeepSeekAuth, DEEPSEEK_PROVIDER } from "./src/deepseek.ts";
 import { checkMoonshotUsage, getMoonshotAuth, MOONSHOT_PROVIDERS } from "./src/moonshot.ts";
 import { checkMinimaxUsage, getMinimaxAuth, MINIMAX_PROVIDERS } from "./src/minimax.ts";
+import { checkXiaomiUsage, getXiaomiAuth, XIAOMI_PROVIDER } from "./src/xiaomi.ts";
 import { hasHeaderPrefix } from "./src/headers.ts";
 import { quotaWindowIsExpired } from "./src/format.ts";
 import { unrefTimer } from "./src/http.ts";
@@ -213,6 +215,7 @@ export default function (pi: ExtensionAPI) {
 	let goUsage: OpenCodeGoUsage | undefined;
 	let openrouterUsage: OpenRouterUsage | undefined;
 	let deepseekUsage: DeepSeekUsage | undefined;
+	let xiaomiUsage: XiaomiUsage | undefined;
 	const moonshotUsages = new Map<string, MoonshotUsage>();
 	const minimaxUsages = new Map<string, MinimaxUsage>();
 	const subscriptionUsages = new Map<string, SubscriptionUsage>();
@@ -309,6 +312,7 @@ export default function (pi: ExtensionAPI) {
 			deepseek: deepseekUsage,
 			moonshots: moonshotUsageList(),
 			minimax: minimaxUsageList(),
+			xiaomi: xiaomiUsage,
 			anthropic: anthropicUsage,
 			copilot: copilotUsage,
 			go: goUsage,
@@ -644,6 +648,21 @@ export default function (pi: ExtensionAPI) {
 					() => { minimaxUsages.delete(minimaxConfig.provider); },
 				);
 			}
+
+			// Accounting only: the pay-as-you-go balance carries no quota windows.
+			runCheck<XiaomiUsage>(
+				XIAOMI_PROVIDER,
+				async (providerSignal) => {
+					const auth = await getXiaomiAuth(ctx);
+					return auth && !providerSignal.aborted ? checkXiaomiUsage(auth, providerSignal) : undefined;
+				},
+				() => xiaomiUsage,
+				[],
+				(result) => { xiaomiUsage = result; },
+				(result) => !result.error,
+				undefined,
+				() => { xiaomiUsage = undefined; },
+			);
 
 			await Promise.allSettled(checks);
 

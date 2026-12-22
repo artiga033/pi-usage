@@ -13,6 +13,7 @@ import type {
 	SubscriptionUsage,
 	UsageContext,
 	UsageSnapshot,
+	XiaomiUsage,
 } from "./types.ts";
 import { USAGE_WIDGET_HELP } from "./config.ts";
 import {
@@ -423,6 +424,37 @@ export function minimaxFooter(usage: MinimaxAccountUsage, fmt: Fmt): string {
 	return usage.error ? fmt("warning", "error") : "";
 }
 
+// ───────── Xiaomi Accounting ─────────
+
+export function renderXiaomi(usage: XiaomiUsage, fmt: Fmt): string[] {
+	const unavailable = usage.available === false;
+	const lines = sectionLines(fmt, "Xiaomi", unavailable ? "warning" : "accent", unavailable ? "— balance too low" : "");
+	if (usage.availableBalance !== undefined) {
+		const currency = usage.currency ?? "CNY";
+		// A plain cash wallet is fully described by its total; the split is shown only when it adds information.
+		const hasBreakdown = (usage.giftBalance ?? 0) > 0
+			|| (usage.creditAvailable ?? 0) > 0
+			|| (usage.frozenBalance ?? 0) > 0
+			|| (usage.cashBalance ?? 0) < 0;
+		const detail = hasBreakdown ? [
+			usage.cashBalance !== undefined ? `cash ${moneyAmount(usage.cashBalance, currency)}` : undefined,
+			usage.giftBalance !== undefined && usage.giftBalance > 0 ? `gift ${moneyAmount(usage.giftBalance, currency)}` : undefined,
+			usage.creditAvailable !== undefined && usage.creditAvailable > 0 ? `credit ${moneyAmount(usage.creditAvailable, currency)}` : undefined,
+			usage.frozenBalance !== undefined && usage.frozenBalance > 0 ? `frozen ${moneyAmount(usage.frozenBalance, currency)}` : undefined,
+		].filter((part): part is string => part !== undefined) : [];
+		lines.push(`  ${fmt("dim", "balance: ")}${fmt(unavailable ? "warning" : "accent", moneyAmount(usage.availableBalance, currency))}${detail.length ? fmt("dim", ` · ${detail.join(" · ")}`) : ""}`);
+	}
+	if (usage.error) lines.push(`  ${fmt("warning", sanitizeDisplayText(usage.error, 120))}`);
+	return lines;
+}
+
+export function xiaomiFooter(usage: XiaomiUsage, fmt: Fmt): string {
+	if (usage.availableBalance !== undefined) {
+		return fmt(usage.available === false ? "warning" : "dim", moneyAmount(usage.availableBalance, usage.currency ?? "CNY"));
+	}
+	return usage.error ? fmt("warning", "error") : "";
+}
+
 // ───────── Report Builder ─────────
 
 interface UsageReportOptions {
@@ -449,6 +481,7 @@ function buildUsageReportLines(snapshot: UsageSnapshot, opts: UsageReportOptions
 		if (usage.kind === "token-plan" && !usageHasData(usage)) continue;
 		lines.push(...renderMinimax(usage, fmt, useColor));
 	}
+	if (snapshot.xiaomi) lines.push(...renderXiaomi(snapshot.xiaomi, fmt));
 	for (const subscription of snapshot.subscriptions) {
 		if (usageHasData(subscription)) lines.push(...renderSubscriptionWindows(subscription, fmt, useColor));
 	}
@@ -616,6 +649,10 @@ export function updateFooterStatus(ctx: UsageContext, snapshot: UsageSnapshot): 
 		}
 		const summary = minimaxFooter(usage, (color, text) => theme.fg(color, text));
 		if (summary) addPart(usage.shortLabel, false, summary);
+	}
+	if (snapshot.xiaomi) {
+		const summary = xiaomiFooter(snapshot.xiaomi, (color, text) => theme.fg(color, text));
+		if (summary) addPart("Xiaomi", false, summary);
 	}
 
 	if (parts.length > 0) {
