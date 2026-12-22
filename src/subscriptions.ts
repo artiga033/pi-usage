@@ -2,6 +2,7 @@ import type { SubscriptionProviderConfig } from "./subscription-usage.ts";
 import { KIMI_CODING_USAGE_URL } from "./config.ts";
 import { parseKimiUsagePayload } from "./kimi.ts";
 import { BIGMODEL_QUOTA_URL, parseZaiPlan, parseZaiUsagePayload, ZAI_QUOTA_URL } from "./zai.ts";
+import { parseXiaomiCreditsPayload, parseXiaomiPlan, XIAOMI_TOKEN_PLAN_CREDITS_URLS } from "./xiaomi.ts";
 
 export const SUBSCRIPTION_PROVIDERS: SubscriptionProviderConfig[] = [
 	{
@@ -52,6 +53,11 @@ export const SUBSCRIPTION_PROVIDERS: SubscriptionProviderConfig[] = [
 		shortLabel: "Xiaomi AMS",
 		envKeys: ["XIAOMI_TOKEN_PLAN_AMS_API_KEY"],
 		quotaHeaderPrefixes: ["xiaomi-token-plan-ams", "xiaomi"],
+		usageApi: {
+			url: XIAOMI_TOKEN_PLAN_CREDITS_URLS.ams,
+			parse: parseXiaomiCreditsPayload,
+			plan: parseXiaomiPlan,
+		},
 	},
 	{
 		provider: "xiaomi-token-plan-cn",
@@ -59,6 +65,11 @@ export const SUBSCRIPTION_PROVIDERS: SubscriptionProviderConfig[] = [
 		shortLabel: "Xiaomi CN",
 		envKeys: ["XIAOMI_TOKEN_PLAN_CN_API_KEY"],
 		quotaHeaderPrefixes: ["xiaomi-token-plan-cn", "xiaomi"],
+		usageApi: {
+			url: XIAOMI_TOKEN_PLAN_CREDITS_URLS.cn,
+			parse: parseXiaomiCreditsPayload,
+			plan: parseXiaomiPlan,
+		},
 	},
 	{
 		provider: "xiaomi-token-plan-sgp",
@@ -66,6 +77,11 @@ export const SUBSCRIPTION_PROVIDERS: SubscriptionProviderConfig[] = [
 		shortLabel: "Xiaomi SGP",
 		envKeys: ["XIAOMI_TOKEN_PLAN_SGP_API_KEY"],
 		quotaHeaderPrefixes: ["xiaomi-token-plan-sgp", "xiaomi"],
+		usageApi: {
+			url: XIAOMI_TOKEN_PLAN_CREDITS_URLS.sgp,
+			parse: parseXiaomiCreditsPayload,
+			plan: parseXiaomiPlan,
+		},
 	},
 	{
 		provider: "qwen-token-plan",

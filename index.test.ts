@@ -2050,6 +2050,7 @@ describe("updateFooterStatus", () => {
 				{ kind: "account-balance", provider: "minimax", label: "MiniMax", shortLabel: "MiniMax", currency: "USD", availableBalance: 8.5, available: true },
 				{ kind: "account-balance", provider: "minimax-cn", label: "MiniMax CN", shortLabel: "MiniMax CN", currency: "CNY", availableBalance: 99, available: true },
 			],
+			xiaomi: { availableBalance: 480.5, currency: "CNY", available: true },
 			subscriptions: [],
 		};
 
@@ -2059,6 +2060,7 @@ describe("updateFooterStatus", () => {
 		assert.equal(captureFooter(snapshot, "moonshotai-cn"), "moonshotai-cn:¥12.30");
 		assert.equal(captureFooter(snapshot, "minimax"), "minimax:$8.50");
 		assert.equal(captureFooter(snapshot, "minimax-cn"), "minimax-cn:¥99.00");
+		assert.equal(captureFooter(snapshot, "xiaomi"), "xiaomi:¥480.50");
 		assert.equal(captureFooter(snapshot, "deepseek", "moonshotai"), "moonshotai:$49.59");
 		assert.equal(captureFooter({ ...snapshot, openrouter: { creditRemaining: 0.001 } }, "openrouter"), "openrouter:$0.00");
 		assert.equal(captureFooter({ ...snapshot, openrouter: { creditRemaining: -1 } }, "openrouter"), "openrouter:-$1.00");
@@ -2095,6 +2097,7 @@ describe("updateFooterStatus", () => {
 		assert.equal(captureFooter({ deepseek: { error: "HTTP 500" }, subscriptions: [] }, "deepseek"), "deepseek:error");
 		assert.equal(captureFooter({ moonshots: [moonshotError], subscriptions: [] }, "moonshotai"), "moonshotai:error");
 		assert.equal(captureFooter({ minimax: [minimaxError], subscriptions: [] }, "minimax"), "minimax:error");
+		assert.equal(captureFooter({ xiaomi: { error: "HTTP 500" }, subscriptions: [] }, "xiaomi"), "xiaomi:error");
 		assert.equal(
 			captureFooter({ deepseek: { amount: 0.5, currency: "CNY", available: false }, subscriptions: [] }, "deepseek"),
 			"deepseek:¥0.50",
