@@ -98,13 +98,23 @@ test("Moonshot report and footer show balance with only useful breakdown detail"
 	let status: string | undefined;
 	updateFooterStatus({
 		hasUI: true,
+		model: { provider: "moonshotai", id: "kimi-k2", api: "openai-completions", baseUrl: "https://api.moonshot.ai/v1" },
 		ui: {
 			theme: { fg: plain } as never,
 			setStatus: (_id: string, value?: string) => { status = value; },
 		},
 	} as unknown as UsageContext, { moonshots: [usage, cnUsage], subscriptions: [] });
-	assert.match(status ?? "", /Moonshot:\$49\.59/);
-	assert.match(status ?? "", /Moonshot CN:¥40\.41/);
+	assert.equal(status, "moonshotai:$49.59");
+
+	updateFooterStatus({
+		hasUI: true,
+		model: { provider: "moonshotai-cn", id: "kimi-k2", api: "openai-completions", baseUrl: "https://api.moonshot.cn/v1" },
+		ui: {
+			theme: { fg: plain } as never,
+			setStatus: (_id: string, value?: string) => { status = value; },
+		},
+	} as unknown as UsageContext, { moonshots: [usage, cnUsage], subscriptions: [] });
+	assert.equal(status, "moonshotai-cn:¥40.41");
 });
 
 test("Moonshot requests are read-only, regional, origin-bound, and cancellable", async (t) => {

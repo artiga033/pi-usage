@@ -74,12 +74,13 @@ async function activity(): Promise<void> {
 try {
 	assert.ok(command);
 	await command("", ctx);
-	assert.match(footer, /Codex:42%/);
+	assert.equal(footer, "openai-codex:42%");
+	assert.match(widget, /42%/);
 	assert.equal(requests, 1);
 
 	authResult = Promise.resolve(undefined);
 	await command("", ctx);
-	assert.doesNotMatch(footer, /Codex/);
+	assert.equal(footer, "");
 	assert.doesNotMatch(widget, /Codex/);
 	assert.equal(requests, 1, "missing auth must not send requests");
 
@@ -91,13 +92,14 @@ try {
 	await passive(65);
 	finishAuth(undefined);
 	await refresh;
-	assert.match(footer, /Codex:65%/, "manual cleanup must not erase newer passive state");
+	assert.equal(footer, "openai-codex:65%");
+	assert.match(widget, /65%/, "manual cleanup must not erase newer passive state");
 
 	await emit({ type: "session_start", reason: "new" });
 	authResult = Promise.resolve(undefined);
 	await activity();
-	assert.doesNotMatch(footer, /Codex/, "scheduled missing auth must clear cached usage too");
-	assert.doesNotMatch(widget, /Codex/);
+	assert.equal(footer, "");
+	assert.doesNotMatch(widget, /Codex/, "scheduled missing auth must clear cached usage too");
 
 	await passive(55);
 	authResult = new Promise((resolve) => { finishAuth = resolve; });
@@ -105,11 +107,13 @@ try {
 	await passive(65);
 	finishAuth(undefined);
 	await setImmediate();
-	assert.match(footer, /Codex:65%/, "scheduled cleanup must not erase newer passive state");
+	assert.equal(footer, "openai-codex:65%");
+	assert.match(widget, /65%/, "scheduled cleanup must not erase newer passive state");
 
 	authResult = Promise.resolve(auth);
 	await activity();
-	assert.match(footer, /Codex:42%/);
+	assert.equal(footer, "openai-codex:42%");
+	assert.match(widget, /42%/);
 	assert.equal(requests, 2, "scheduled refresh must forward resolved authentication headers");
 
 	let finishResponse!: (response: Response) => void;
@@ -121,8 +125,8 @@ try {
 	assert.equal(requestSignal?.aborted, true, "logout must cancel a previously authenticated scheduled request");
 	finishResponse(Response.json({ rate_limit: { primary_window: { used_percent: 42 } } }));
 	await setImmediate();
-	assert.doesNotMatch(footer, /Codex/, "a late scheduled result must not restore logged-out data");
-	assert.doesNotMatch(widget, /Codex/);
+	assert.equal(footer, "");
+	assert.doesNotMatch(widget, /Codex/, "a late scheduled result must not restore logged-out data");
 } finally {
 	await emit({ type: "session_shutdown", reason: "quit" });
 	mock.timers.reset();

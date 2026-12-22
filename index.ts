@@ -316,7 +316,7 @@ export default function (pi: ExtensionAPI) {
 		};
 	}
 
-	function renderCachedUsage(ctx: UsageContext, loading = false): void {
+	function renderCachedUsage(ctx: UsageContext, loading = false, selectedProvider?: string): void {
 		if (!ctx.hasUI) return;
 		const snapshot = currentSnapshot();
 		if (isUsageWidgetEnabled(ctx)) {
@@ -324,7 +324,7 @@ export default function (pi: ExtensionAPI) {
 		} else {
 			ctx.ui.setWidget(WIDGET_ID, undefined);
 		}
-		updateFooterStatus(ctx, snapshot);
+		updateFooterStatus(ctx, snapshot, selectedProvider ?? ctx.model?.provider);
 	}
 
 	function clearCodexUsage(): void {
@@ -790,6 +790,12 @@ export default function (pi: ExtensionAPI) {
 			widgetLoading = false;
 			renderCachedUsage(ctx, false);
 		}
+	});
+
+	// ── Update footer immediately when selected model changes ──
+	pi.on("model_select", (event, ctx) => {
+		if (!ctx.hasUI) return;
+		renderCachedUsage(ctx, widgetLoading, event.model.provider);
 	});
 
 	// ── Mark Codex activity; refresh usage at most once per activity window ──

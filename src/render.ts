@@ -507,112 +507,192 @@ function footerWindowSummary(window: FooterWindow & { usedPercent: number }, the
 	return theme.fg(footerUsageColor(window.usedPercent), reset ? `${used}/${reset}` : used);
 }
 
-function footerQuotaParts(theme: Theme, windows: FooterWindow[]): string[] {
-	return windows
-		.filter((window): window is FooterWindow & { usedPercent: number } => window.usedPercent !== undefined)
-		.map((window) => footerWindowSummary(window, theme));
+function firstFooterWindow(windows: FooterWindow[]): (FooterWindow & { usedPercent: number }) | undefined {
+	return windows.find((window): window is FooterWindow & { usedPercent: number } => window.usedPercent !== undefined);
 }
 
-/** Join window summaries; fall back to a retry hint or a bare status icon. */
-function footerSummary(
+interface FooterSummary {
+	limited: boolean;
+	summary: string;
+}
+
+function quotaFooterSummary(
 	theme: Theme,
-	windows: FooterWindow[],
+	window: (FooterWindow & { usedPercent: number }) | undefined,
 	status: GoModelStatus,
 	retryAfterSeconds?: number,
 	retryResetAt?: number,
-): string {
-	const parts = footerQuotaParts(theme, windows);
-	if (parts.length > 0) return parts.join(theme.fg("dim", ","));
-	const retryDuration = resetDuration(retryResetAt, retryAfterSeconds);
-	if ((status === "rate_limited" || status === "credits_error") && retryDuration) {
-		return theme.fg("warning", `limited/${retryDuration}`);
+): FooterSummary {
+	const limited = status === "rate_limited" || status === "credits_error";
+	if (!window) {
+		const retryDuration = resetDuration(retryResetAt, retryAfterSeconds);
+		if (limited && retryDuration) {
+			return { limited, summary: theme.fg("warning", `⏳/${retryDuration}`) };
+		}
+		return { limited, summary: theme.fg("dim", statusIcon(status)) };
 	}
-	return theme.fg("dim", statusIcon(status));
+	return { limited, summary: footerWindowSummary(window, theme) };
 }
 
-export function updateFooterStatus(ctx: UsageContext, snapshot: UsageSnapshot): void {
+function codexFooterSummary(codex: CodexUsage, theme: Theme): FooterSummary {
+	const limited = codex.rateLimited;
+	const candidates: Array<{ window: FooterWindow & { usedPercent: number }; minutes: number; order: number }> = [];
+	if (codex.primaryUsedPercent !== undefined) {
+		candidates.push({
+			window: {
+				usedPercent: codex.primaryUsedPercent,
+				resetAt: codex.primaryResetAt,
+				resetAfterSeconds: codex.primaryResetAfterSeconds,
+			},
+			minutes: codex.primaryWindowMinutes,
+			order: 0,
+		});
+	}
+	if (codex.secondaryUsedPercent !== undefined) {
+		candidates.push({
+			window: {
+				usedPercent: codex.secondaryUsedPercent,
+				resetAt: codex.secondaryResetAt,
+				resetAfterSeconds: codex.secondaryResetAfterSeconds,
+			},
+			minutes: codex.secondaryWindowMinutes,
+			order: 1,
+		});
+	}
+	// Prefer the shortest reported window; unknown durations retain primary-first order.
+	candidates.sort((a, b) => {
+		const aMinutes = Number.isFinite(a.minutes) && a.minutes > 0 ? a.minutes : Infinity;
+		const bMinutes = Number.isFinite(b.minutes) && b.minutes > 0 ? b.minutes : Infinity;
+		return aMinutes === bMinutes ? a.order - b.order : aMinutes - bMinutes;
+	});
+	const parts: string[] = [];
+	const retryDuration = resetDuration(codex.primaryResetAt, codex.primaryResetAfterSeconds);
+	if (limited && codex.primaryUsedPercent === undefined && retryDuration) {
+		parts.push(theme.fg("warning", `⏳/${retryDuration}`));
+	}
+	const window = candidates[0]?.window;
+	if (window) parts.push(footerWindowSummary(window, theme));
+	if (parts.length === 0) {
+		return { limited, summary: theme.fg(limited ? "warning" : "dim", limited ? "⏳" : "✓") };
+	}
+	return { limited, summary: parts.join(theme.fg("dim", ",")) };
+}
+
+function subscriptionFooterSummary(subscription: SubscriptionUsage, theme: Theme): FooterSummary {
+	const window = firstFooterWindow([
+		{ ...subscription.rolling, suffix: "r" },
+		{ ...subscription.weekly, suffix: "w" },
+		{ ...subscription.monthly, suffix: "m" },
+	]);
+	return quotaFooterSummary(theme, window, subscription.status, subscription.retryAfterSeconds, subscription.retryResetAt);
+}
+
+function selectedProviderQuota(snapshot: UsageSnapshot, provider: string, theme: Theme): FooterSummary | undefined {
+	if (provider === "openai-codex") {
+		const codex = snapshot.codex;
+		if (!codexUsageHasData(codex)) return undefined;
+		return codexFooterSummary(codex, theme);
+	}
+	if (provider === "anthropic") {
+		const usage = snapshot.anthropic;
+		if (!usageHasData(usage)) return undefined;
+		const fiveHour = usage.fiveHour?.utilizationPercent !== undefined
+			? { usedPercent: usage.fiveHour.utilizationPercent, resetAt: usage.fiveHour.resetAt, resetAfterSeconds: usage.fiveHour.resetAfterSeconds }
+			: undefined;
+		const weekly = usage.weekly?.utilizationPercent !== undefined
+			? { usedPercent: usage.weekly.utilizationPercent, resetAt: usage.weekly.resetAt, resetAfterSeconds: usage.weekly.resetAfterSeconds }
+			: undefined;
+		return quotaFooterSummary(theme, fiveHour ?? weekly, usage.status, usage.retryAfterSeconds, usage.retryResetAt);
+	}
+	if (provider === "github-copilot") {
+		const usage = snapshot.copilot;
+		if (!usageHasData(usage)) return undefined;
+		const window = firstFooterWindow([
+			{ ...usage.premiumRequests, suffix: "p" },
+			{ ...usage.requests, suffix: "r" },
+		]);
+		return quotaFooterSummary(theme, window, usage.status, usage.retryAfterSeconds, usage.retryResetAt);
+	}
+	if (provider === "opencode-go") {
+		const usage = snapshot.go;
+		if (!usageHasData(usage)) return undefined;
+		return subscriptionFooterSummary(usage, theme);
+	}
+	const subscription = snapshot.subscriptions.find((usage) => usage.provider === provider);
+	if (subscription) {
+		if (!usageHasData(subscription)) return undefined;
+		return subscriptionFooterSummary(subscription, theme);
+	}
+	const minimax = snapshot.minimax?.find((usage) => usage.provider === provider);
+	if (minimax?.kind === "token-plan") {
+		if (!usageHasData(minimax)) return undefined;
+		return subscriptionFooterSummary(minimax, theme);
+	}
+	return undefined;
+}
+
+function selectedProviderBalance(snapshot: UsageSnapshot, provider: string, fmt: Fmt): string | undefined {
+	switch (provider) {
+		case "openrouter": {
+			const usage = snapshot.openrouter;
+			const credit = usage?.creditRemaining;
+			if (credit !== undefined && Number.isFinite(credit)) {
+				return fmt(credit <= 0 ? "error" : "dim", moneyAmount(credit, "USD"));
+			}
+			return usage?.error ? fmt("warning", "error") : undefined;
+		}
+		case "deepseek": {
+			const usage = snapshot.deepseek;
+			if (usage?.amount !== undefined && Number.isFinite(usage.amount)) {
+				return fmt(usage.available === false ? "warning" : "dim", moneyAmount(usage.amount, usage.currency ?? "CNY"));
+			}
+			return usage?.error ? fmt("warning", "error") : undefined;
+		}
+		default: {
+			const moonshot = snapshot.moonshots?.find((usage) => usage.provider === provider);
+			if (moonshot) {
+				if (moonshot.availableBalance !== undefined && Number.isFinite(moonshot.availableBalance)) {
+					return fmt(moonshot.available === false ? "warning" : "dim", moneyAmount(moonshot.availableBalance, moonshot.currency));
+				}
+				return moonshot.error ? fmt("warning", "error") : undefined;
+			}
+			const minimax = snapshot.minimax?.find((usage) => usage.provider === provider);
+			if (minimax?.kind === "account-balance") {
+				if (minimax.availableBalance !== undefined && Number.isFinite(minimax.availableBalance)) {
+					return fmt(minimax.available === false ? "warning" : "dim", moneyAmount(minimax.availableBalance, minimax.currency));
+				}
+				return minimax.error ? fmt("warning", "error") : undefined;
+			}
+			return undefined;
+		}
+	}
+}
+
+export function updateFooterStatus(
+	ctx: UsageContext,
+	snapshot: UsageSnapshot,
+	provider: string | undefined = ctx.model?.provider,
+): void {
 	if (!ctx.hasUI) return;
 
-	const { codex, anthropic, copilot, go, subscriptions } = snapshot;
+	if (!provider) {
+		ctx.ui.setStatus("pi-usage", undefined);
+		return;
+	}
+
 	const theme = ctx.ui.theme;
-	const dim = (text: string) => theme.fg("dim", text);
-	const parts: string[] = [];
-	const addPart = (label: string, limited: boolean, summary: string) => {
-		parts.push(`${dim(`${label}${limited ? " limited" : ""}:`)}${summary}`);
-	};
-
-	if (codexUsageHasData(codex)) {
-		const limited = codex.rateLimited;
-		const quotaParts = footerQuotaParts(theme, [
-			{ usedPercent: codex.primaryUsedPercent, resetAt: codex.primaryResetAt, resetAfterSeconds: codex.primaryResetAfterSeconds },
-			{ usedPercent: codex.secondaryUsedPercent, resetAt: codex.secondaryResetAt, resetAfterSeconds: codex.secondaryResetAfterSeconds },
-		]);
-		const retryDuration = resetDuration(codex.primaryResetAt, codex.primaryResetAfterSeconds);
-		if (limited && codex.primaryUsedPercent === undefined && retryDuration) {
-			quotaParts.unshift(theme.fg("warning", `⏳/${retryDuration}`));
-		}
-		const fallback = limited ? "⏳" : "✓";
-		const summary = quotaParts.length > 0
-			? quotaParts.join(dim(","))
-			: theme.fg(limited ? "warning" : "dim", fallback);
-		addPart("Codex", limited, summary);
+	const fmt: Fmt = (color, text) => theme.fg(color, text);
+	const quota = selectedProviderQuota(snapshot, provider, theme);
+	if (quota) {
+		const prefix = quota.limited
+			? `${fmt("warning", "ran out")}${fmt("dim", ", ")}`
+			: "";
+		ctx.ui.setStatus("pi-usage", `${fmt("dim", `${provider}:`)}${prefix}${quota.summary}`);
+		return;
 	}
-	if (usageHasData(anthropic)) {
-		addPart("Claude", anthropic.status === "rate_limited", footerSummary(theme, [
-			{ usedPercent: anthropic.fiveHour?.utilizationPercent, resetAt: anthropic.fiveHour?.resetAt, resetAfterSeconds: anthropic.fiveHour?.resetAfterSeconds },
-			{ usedPercent: anthropic.weekly?.utilizationPercent, resetAt: anthropic.weekly?.resetAt, resetAfterSeconds: anthropic.weekly?.resetAfterSeconds },
-		], anthropic.status, anthropic.retryAfterSeconds, anthropic.retryResetAt));
-	}
-	if (usageHasData(copilot)) {
-		addPart("Copilot", copilot.status === "rate_limited" || copilot.status === "credits_error", footerSummary(theme, [
-			{ ...copilot.premiumRequests, suffix: "p" },
-			{ ...copilot.requests, suffix: "r" },
-		], copilot.status, copilot.retryAfterSeconds, copilot.retryResetAt));
-	}
-	for (const subscription of [go, ...subscriptions]) {
-		if (!usageHasData(subscription)) continue;
-		addPart(
-			subscription.shortLabel,
-			subscription.status === "rate_limited" || subscription.status === "credits_error",
-			footerSummary(theme, [
-				{ ...subscription.rolling, suffix: "r" },
-				{ ...subscription.weekly, suffix: "w" },
-				{ ...subscription.monthly, suffix: "m" },
-			], subscription.status, subscription.retryAfterSeconds, subscription.retryResetAt),
-		);
-	}
-
-	if (snapshot.openrouter) {
-		addPart("OpenRouter", false, openRouterFooter(snapshot.openrouter, (color, text) => theme.fg(color, text)));
-	}
-	if (snapshot.deepseek) {
-		const summary = deepSeekFooter(snapshot.deepseek, (color, text) => theme.fg(color, text));
-		if (summary) addPart("DeepSeek", false, summary);
-	}
-	for (const usage of snapshot.moonshots ?? []) {
-		const summary = moonshotFooter(usage, (color, text) => theme.fg(color, text));
-		if (summary) addPart(usage.shortLabel, false, summary);
-	}
-	for (const usage of snapshot.minimax ?? []) {
-		if (usage.kind === "token-plan") {
-			if (!usageHasData(usage)) continue;
-			addPart(
-				usage.shortLabel,
-				usage.status === "rate_limited" || usage.status === "credits_error",
-				footerSummary(theme, [
-					{ ...usage.rolling, suffix: "r" },
-					{ ...usage.weekly, suffix: "w" },
-					{ ...usage.monthly, suffix: "m" },
-				], usage.status, usage.retryAfterSeconds, usage.retryResetAt),
-			);
-			continue;
-		}
-		const summary = minimaxFooter(usage, (color, text) => theme.fg(color, text));
-		if (summary) addPart(usage.shortLabel, false, summary);
-	}
-
-	if (parts.length > 0) {
-		ctx.ui.setStatus("pi-usage", `${dim("⚡ ")}${parts.join(dim(" │ "))}`);
+	const balance = selectedProviderBalance(snapshot, provider, fmt);
+	if (balance) {
+		ctx.ui.setStatus("pi-usage", `${fmt("dim", `${provider}:`)}${balance}`);
 	} else {
 		ctx.ui.setStatus("pi-usage", undefined);
 	}

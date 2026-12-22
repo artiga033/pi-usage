@@ -107,6 +107,7 @@ import type {
 	OpenCodeGoUsage,
 	SubscriptionUsage,
 	UsageContext,
+	UsageSnapshot,
 } from "./src/types.ts";
 
 // ───────── Test Fixtures ─────────
@@ -2005,50 +2006,339 @@ describe("renderCodexWindows", () => {
 // ───────── updateFooterStatus ─────────
 
 describe("updateFooterStatus", () => {
-	it("renders a Codex retry countdown without quota percentages", () => {
+	function captureFooter(snapshot: UsageSnapshot, provider?: string, overrideProvider?: string): string | undefined {
 		let status: string | undefined;
 		const ctx = {
 			hasUI: true,
+			model: provider ? { provider, id: "test-model", api: "openai-completions", baseUrl: "https://example.com" } : undefined,
 			ui: {
 				theme: { fg: (_color: string, text: string) => text },
 				setStatus: (_id: string, value: string | undefined) => { status = value; },
 			},
 		} as any;
-		const codex = makeCodexUsage({
-			activeLimit: "premium",
-			rateLimited: true,
-			primaryUsedPercent: undefined,
-			secondaryUsedPercent: undefined,
-			primaryResetAfterSeconds: 30,
-			error: "Rate limited (429)",
-		});
+		updateFooterStatus(ctx, snapshot, overrideProvider);
+		return status;
+	}
 
-		updateFooterStatus(ctx, { codex, subscriptions: [] });
+	function anthropicUsage(overrides: Partial<AnthropicUsage> = {}): AnthropicUsage {
+		return { available: true, status: "available", ...overrides };
+	}
 
-		assert.match(status ?? "", /⏳\/30s/);
+	function copilotUsage(overrides: Partial<CopilotUsage> = {}): CopilotUsage {
+		return { available: true, status: "available", ...overrides };
+	}
+
+	function subscriptionUsage(overrides: Partial<SubscriptionUsage> & Pick<SubscriptionUsage, "provider">): SubscriptionUsage {
+		return {
+			label: overrides.provider,
+			shortLabel: overrides.provider,
+			available: true,
+			status: "available",
+			...overrides,
+		};
+	}
+
+	it("shows only the selected provider balance and hides accounting detail", () => {
+		const snapshot: UsageSnapshot = {
+			openrouter: { dailySpend: 3.42, budget: { limit: 25, used: 6.3 }, creditRemaining: 42.1 },
+			deepseek: { amount: 40.41, currency: "CNY", granted: 10, toppedUp: 30.41, available: true },
+			moonshots: [
+				{ provider: "moonshotai", label: "Moonshot AI", shortLabel: "Moonshot", currency: "USD", availableBalance: 49.59, available: true },
+				{ provider: "moonshotai-cn", label: "Moonshot AI CN", shortLabel: "Moonshot CN", currency: "CNY", availableBalance: 12.3, available: true },
+			],
+			minimax: [
+				{ kind: "account-balance", provider: "minimax", label: "MiniMax", shortLabel: "MiniMax", currency: "USD", availableBalance: 8.5, available: true },
+				{ kind: "account-balance", provider: "minimax-cn", label: "MiniMax CN", shortLabel: "MiniMax CN", currency: "CNY", availableBalance: 99, available: true },
+			],
+			subscriptions: [],
+		};
+
+		assert.equal(captureFooter(snapshot, "openrouter"), "openrouter:$42.10");
+		assert.equal(captureFooter(snapshot, "deepseek"), "deepseek:¥40.41");
+		assert.equal(captureFooter(snapshot, "moonshotai"), "moonshotai:$49.59");
+		assert.equal(captureFooter(snapshot, "moonshotai-cn"), "moonshotai-cn:¥12.30");
+		assert.equal(captureFooter(snapshot, "minimax"), "minimax:$8.50");
+		assert.equal(captureFooter(snapshot, "minimax-cn"), "minimax-cn:¥99.00");
+		assert.equal(captureFooter(snapshot, "deepseek", "moonshotai"), "moonshotai:$49.59");
+		assert.equal(captureFooter({ ...snapshot, openrouter: { creditRemaining: 0.001 } }, "openrouter"), "openrouter:$0.00");
+		assert.equal(captureFooter({ ...snapshot, openrouter: { creditRemaining: -1 } }, "openrouter"), "openrouter:-$1.00");
 	});
 
-	it("keeps the Codex retry countdown with a cached secondary quota", () => {
-		let status: string | undefined;
-		const ctx = {
-			hasUI: true,
-			ui: {
-				theme: { fg: (_color: string, text: string) => text },
-				setStatus: (_id: string, value: string | undefined) => { status = value; },
-			},
-		} as any;
-		const codex = makeCodexUsage({
-			activeLimit: "premium",
+	it("hides missing balances and falls back to error only when no balance exists", () => {
+		const moonshotError = {
+			provider: "moonshotai",
+			label: "Moonshot AI",
+			shortLabel: "Moonshot",
+			currency: "USD",
+			error: "HTTP 500",
+		};
+		const minimaxError = {
+			kind: "account-balance" as const,
+			provider: "minimax",
+			label: "MiniMax",
+			shortLabel: "MiniMax",
+			currency: "USD",
+			error: "HTTP 500",
+		};
+		assert.equal(
+			captureFooter({ openrouter: { dailySpend: 3.42, budget: { limit: 25, used: 6.3 } }, subscriptions: [] }, "openrouter"),
+			undefined,
+		);
+		assert.equal(
+			captureFooter({ openrouter: { error: "Key accounting unavailable" }, subscriptions: [] }, "openrouter"),
+			"openrouter:error",
+		);
+		assert.equal(
+			captureFooter({ openrouter: { creditRemaining: 42, error: "Key accounting unavailable" }, subscriptions: [] }, "openrouter"),
+			"openrouter:$42.00",
+		);
+		assert.equal(captureFooter({ deepseek: { error: "HTTP 500" }, subscriptions: [] }, "deepseek"), "deepseek:error");
+		assert.equal(captureFooter({ moonshots: [moonshotError], subscriptions: [] }, "moonshotai"), "moonshotai:error");
+		assert.equal(captureFooter({ minimax: [minimaxError], subscriptions: [] }, "minimax"), "minimax:error");
+		assert.equal(
+			captureFooter({ deepseek: { amount: 0.5, currency: "CNY", available: false }, subscriptions: [] }, "deepseek"),
+			"deepseek:¥0.50",
+		);
+		assert.equal(
+			captureFooter({ openrouter: { creditRemaining: Number.NaN }, subscriptions: [] }, "openrouter"),
+			undefined,
+		);
+		assert.equal(
+			captureFooter({ deepseek: { amount: 40.41, currency: "CNY", available: true }, subscriptions: [] }, undefined),
+			undefined,
+		);
+		assert.equal(
+			captureFooter({ deepseek: { amount: 40.41, currency: "CNY", available: true }, subscriptions: [] }, "anthropic"),
+			undefined,
+		);
+	});
+
+	it("shows only the shortest Codex window and places limited after the colon", () => {
+		const bothWindows = makeCodexUsage({
+			primaryUsedPercent: 42,
+			primaryWindowMinutes: 300,
+			primaryResetAfterSeconds: 7200,
+			secondaryUsedPercent: 55,
+			secondaryWindowMinutes: 10080,
+			secondaryResetAfterSeconds: 86400,
+		});
+		assert.equal(captureFooter({ codex: bothWindows, subscriptions: [] }, "openai-codex"), "openai-codex:42%/2h");
+
+		const swappedDurations = makeCodexUsage({
+			primaryUsedPercent: 55,
+			primaryWindowMinutes: 10080,
+			primaryResetAfterSeconds: 0,
+			secondaryUsedPercent: 42,
+			secondaryWindowMinutes: 300,
+			secondaryResetAfterSeconds: 0,
+		});
+		assert.equal(captureFooter({ codex: swappedDurations, subscriptions: [] }, "openai-codex"), "openai-codex:42%");
+
+		const secondaryOnly = makeCodexUsage({
+			primaryUsedPercent: undefined,
+			secondaryUsedPercent: 55,
+			primaryResetAfterSeconds: 0,
+			secondaryResetAfterSeconds: 0,
+		});
+		assert.equal(captureFooter({ codex: secondaryOnly, subscriptions: [] }, "openai-codex"), "openai-codex:55%");
+
+		const expired = makeCodexUsage({ primaryUsedPercent: 42, primaryResetAt: 1 });
+		assert.equal(captureFooter({ codex: expired, subscriptions: [] }, "openai-codex"), "openai-codex:--");
+
+		const limitedWithWindow = makeCodexUsage({
+			rateLimited: true,
+			primaryUsedPercent: 42,
+			primaryResetAfterSeconds: 7200,
+		});
+		assert.equal(
+			captureFooter({ codex: limitedWithWindow, subscriptions: [] }, "openai-codex"),
+			"openai-codex:ran out, 42%/2h",
+		);
+
+		const limitedRetryWithSecondary = makeCodexUsage({
 			rateLimited: true,
 			primaryUsedPercent: undefined,
 			secondaryUsedPercent: 55,
 			primaryResetAfterSeconds: 30,
-			error: "Rate limited (429)",
+			secondaryResetAfterSeconds: 0,
 		});
+		assert.equal(
+			captureFooter({ codex: limitedRetryWithSecondary, subscriptions: [] }, "openai-codex"),
+			"openai-codex:ran out, ⏳/30s,55%",
+		);
 
-		updateFooterStatus(ctx, { codex, subscriptions: [] });
+		const limitedWithoutWindows = makeCodexUsage({
+			rateLimited: true,
+			primaryUsedPercent: undefined,
+			secondaryUsedPercent: undefined,
+			primaryResetAfterSeconds: 0,
+			secondaryResetAfterSeconds: 0,
+		});
+		assert.equal(
+			captureFooter({ codex: limitedWithoutWindows, subscriptions: [] }, "openai-codex"),
+			"openai-codex:ran out, ⏳",
+		);
 
-		assert.match(status ?? "", /⏳\/30s,55%/);
+		const availableWithoutWindows = makeCodexUsage({
+			primaryUsedPercent: undefined,
+			secondaryUsedPercent: undefined,
+		});
+		assert.equal(
+			captureFooter({ codex: availableWithoutWindows, subscriptions: [] }, "openai-codex"),
+			"openai-codex:✓",
+		);
+		assert.equal(
+			captureFooter({ codex: makeCodexUsage({ error: "HTTP 500", rateLimited: false }), subscriptions: [] }, "openai-codex"),
+			undefined,
+		);
+	});
+
+	it("renders Anthropic and Copilot shortest windows with original status icons", () => {
+		const anthropicBoth = anthropicUsage({
+			fiveHour: { utilizationPercent: 36, resetAfterSeconds: 7200 },
+			weekly: { utilizationPercent: 3, resetAfterSeconds: 86400 },
+		});
+		assert.equal(captureFooter({ anthropic: anthropicBoth, subscriptions: [] }, "anthropic"), "anthropic:36%/2h");
+		assert.equal(
+			captureFooter({ anthropic: anthropicUsage({ weekly: { utilizationPercent: 3, resetAfterSeconds: 86400 } }), subscriptions: [] }, "anthropic"),
+			"anthropic:3%/1d",
+		);
+		assert.equal(
+			captureFooter({
+				anthropic: anthropicUsage({ fiveHour: { utilizationPercent: 36, resetAt: 1 }, weekly: { utilizationPercent: 3, resetAfterSeconds: 86400 } }),
+				subscriptions: [],
+			}, "anthropic"),
+			"anthropic:--",
+		);
+		assert.equal(
+			captureFooter({
+				anthropic: anthropicUsage({ status: "rate_limited", fiveHour: { utilizationPercent: 36, resetAfterSeconds: 7200 } }),
+				subscriptions: [],
+			}, "anthropic"),
+			"anthropic:ran out, 36%/2h",
+		);
+		assert.equal(
+			captureFooter({ anthropic: anthropicUsage({ status: "rate_limited", retryAfterSeconds: 30 }), subscriptions: [] }, "anthropic"),
+			"anthropic:ran out, ⏳/30s",
+		);
+		assert.equal(
+			captureFooter({ anthropic: anthropicUsage({ status: "rate_limited" }), subscriptions: [] }, "anthropic"),
+			"anthropic:ran out, ⏳",
+		);
+		assert.equal(
+			captureFooter({ anthropic: anthropicUsage({ status: "credits_error" }), subscriptions: [] }, "anthropic"),
+			"anthropic:ran out, ✗",
+		);
+		assert.equal(captureFooter({ anthropic: anthropicUsage(), subscriptions: [] }, "anthropic"), "anthropic:✓");
+		assert.equal(captureFooter({ anthropic: anthropicUsage({ status: "error" }), subscriptions: [] }, "anthropic"), "anthropic:⚠");
+
+		const copilotBoth = copilotUsage({
+			premiumRequests: { usedPercent: 10, resetAfterSeconds: 3600 },
+			requests: { usedPercent: 20, resetAfterSeconds: 7200 },
+		});
+		assert.equal(captureFooter({ copilot: copilotBoth, subscriptions: [] }, "github-copilot"), "github-copilot:10%p/1h");
+		assert.equal(
+			captureFooter({ copilot: copilotUsage({ requests: { usedPercent: 20, resetAfterSeconds: 7200 } }), subscriptions: [] }, "github-copilot"),
+			"github-copilot:20%r/2h",
+		);
+		assert.equal(
+			captureFooter({ copilot: copilotUsage({ premiumRequests: { usedPercent: 10, resetAt: 1 } }), subscriptions: [] }, "github-copilot"),
+			"github-copilot:--p",
+		);
+		assert.equal(
+			captureFooter({
+				copilot: copilotUsage({ status: "rate_limited", premiumRequests: { usedPercent: 10, resetAfterSeconds: 3600 } }),
+				subscriptions: [],
+			}, "github-copilot"),
+			"github-copilot:ran out, 10%p/1h",
+		);
+		assert.equal(
+			captureFooter({ copilot: copilotUsage({ status: "rate_limited", retryAfterSeconds: 30 }), subscriptions: [] }, "github-copilot"),
+			"github-copilot:ran out, ⏳/30s",
+		);
+		assert.equal(captureFooter({ copilot: copilotUsage(), subscriptions: [] }, "github-copilot"), "github-copilot:✓");
+		assert.equal(
+			captureFooter({ copilot: copilotUsage({ status: "credits_error" }), subscriptions: [] }, "github-copilot"),
+			"github-copilot:ran out, ✗",
+		);
+	});
+
+	it("renders OpenCode Go and compatible subscription shortest windows", () => {
+		const go = makeGoUsage({
+			rolling: { usedPercent: 20, resetAfterSeconds: 11520 },
+			weekly: { usedPercent: 40, resetAfterSeconds: 86400 },
+			monthly: { usedPercent: 60, resetAfterSeconds: 172800 },
+		});
+		assert.equal(captureFooter({ go, subscriptions: [] }, "opencode-go"), "opencode-go:20%r/3.2h");
+		assert.equal(
+			captureFooter({ go: makeGoUsage({ weekly: { usedPercent: 40, resetAfterSeconds: 86400 } }), subscriptions: [] }, "opencode-go"),
+			"opencode-go:40%w/1d",
+		);
+		assert.equal(
+			captureFooter({ go: makeGoUsage({ rolling: { usedPercent: 20, resetAt: 1 } }), subscriptions: [] }, "opencode-go"),
+			"opencode-go:--r",
+		);
+		assert.equal(
+			captureFooter({ go: makeGoUsage({ status: "rate_limited", rolling: { usedPercent: 20, resetAfterSeconds: 11520 } }), subscriptions: [] }, "opencode-go"),
+			"opencode-go:ran out, 20%r/3.2h",
+		);
+		assert.equal(
+			captureFooter({ go: makeGoUsage({ status: "rate_limited", retryAfterSeconds: 30 }), subscriptions: [] }, "opencode-go"),
+			"opencode-go:ran out, ⏳/30s",
+		);
+		assert.equal(captureFooter({ go: makeGoUsage(), subscriptions: [] }, "opencode-go"), "opencode-go:✓");
+
+		const kimi = subscriptionUsage({
+			provider: "kimi-coding",
+			rolling: { usedPercent: 43, resetAfterSeconds: 7200 },
+			weekly: { usedPercent: 12, resetAfterSeconds: 86400 },
+		});
+		assert.equal(captureFooter({ subscriptions: [kimi] }, "kimi-coding"), "kimi-coding:43%r/2h");
+		assert.equal(
+			captureFooter({ subscriptions: [{ ...kimi, status: "rate_limited" }] }, "kimi-coding"),
+			"kimi-coding:ran out, 43%r/2h",
+		);
+		assert.equal(captureFooter({ subscriptions: [subscriptionUsage({ provider: "opencode" })] }, "opencode"), "opencode:✓");
+		assert.equal(
+			captureFooter({ subscriptions: [subscriptionUsage({ provider: "zai", status: "rate_limited", retryAfterSeconds: 30 })] }, "zai"),
+			"zai:ran out, ⏳/30s",
+		);
+		assert.equal(
+			captureFooter({ subscriptions: [subscriptionUsage({ provider: "zai-coding-cn", status: "credits_error" })] }, "zai-coding-cn"),
+			"zai-coding-cn:ran out, ✗",
+		);
+		assert.equal(
+			captureFooter({ subscriptions: [subscriptionUsage({ provider: "opencode", status: "no_key" })] }, "opencode"),
+			undefined,
+		);
+	});
+
+	it("renders MiniMax token plan quota and account balance modes", () => {
+		const tokenPlan = {
+			kind: "token-plan" as const,
+			provider: "minimax",
+			label: "MiniMax",
+			shortLabel: "MiniMax",
+			available: true,
+			status: "available" as const,
+			rolling: { usedPercent: 43, resetAfterSeconds: 7200 },
+			weekly: { usedPercent: 12, resetAfterSeconds: 86400 },
+		};
+		assert.equal(captureFooter({ minimax: [tokenPlan], subscriptions: [] }, "minimax"), "minimax:43%r/2h");
+		assert.equal(
+			captureFooter({ minimax: [{ ...tokenPlan, status: "rate_limited" as const }], subscriptions: [] }, "minimax"),
+			"minimax:ran out, 43%r/2h",
+		);
+		const account = {
+			kind: "account-balance" as const,
+			provider: "minimax",
+			label: "MiniMax",
+			shortLabel: "MiniMax",
+			currency: "USD",
+			availableBalance: 8.5,
+			available: true,
+		};
+		assert.equal(captureFooter({ minimax: [account], subscriptions: [] }, "minimax"), "minimax:$8.50");
 	});
 });
 

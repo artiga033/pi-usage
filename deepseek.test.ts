@@ -84,12 +84,13 @@ test("DeepSeek report and footer display total and nonzero grant breakdown", () 
 	let status: string | undefined;
 	updateFooterStatus({
 		hasUI: true,
+		model: { provider: "deepseek", id: "deepseek-chat", api: "openai-completions", baseUrl: "https://api.deepseek.com" },
 		ui: {
 			theme: { fg: plain } as never,
 			setStatus: (_id: string, value?: string) => { status = value; },
 		},
 	} as unknown as UsageContext, { deepseek: usage, subscriptions: [] });
-	assert.match(status ?? "", /DeepSeek:¥40\.41/);
+	assert.equal(status, "deepseek:¥40.41");
 });
 
 test("read-only DeepSeek request, origin binding, errors, and abort handling", async (t) => {

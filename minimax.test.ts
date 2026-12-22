@@ -414,13 +414,23 @@ test("MiniMax report and footer render token plan windows and useful balance det
 	let status: string | undefined;
 	updateFooterStatus({
 		hasUI: true,
+		model: { provider: "minimax", id: "MiniMax-M2.7", api: "anthropic-messages", baseUrl: "https://api.minimax.io/anthropic" },
 		ui: {
 			theme: { fg: plain } as never,
 			setStatus: (_id: string, value?: string) => { status = value; },
 		},
 	} as unknown as UsageContext, { minimax: [tokenPlan, account], subscriptions: [] });
-	assert.match(status ?? "", /MiniMax:43%r\/\d+[hm],12%w\/\d+[hd]/);
-	assert.match(status ?? "", /MiniMax CN:¥49\.59/);
+	assert.match(status ?? "", /^minimax:43%r\/(?:60m|1h)$/);
+
+	updateFooterStatus({
+		hasUI: true,
+		model: { provider: "minimax-cn", id: "MiniMax-M2.7", api: "anthropic-messages", baseUrl: "https://api.minimaxi.com/anthropic" },
+		ui: {
+			theme: { fg: plain } as never,
+			setStatus: (_id: string, value?: string) => { status = value; },
+		},
+	} as unknown as UsageContext, { minimax: [tokenPlan, account], subscriptions: [] });
+	assert.equal(status, "minimax-cn:¥49.59");
 });
 
 test("MiniMax reuses resolved auth for each regional provider", async () => {

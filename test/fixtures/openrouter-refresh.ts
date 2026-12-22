@@ -33,6 +33,7 @@ const pi = {
 usageExtension(pi as unknown as ExtensionAPI);
 const ctx = {
 	hasUI: true,
+	model: { provider: "openrouter", id: "openrouter/auto" },
 	ui: {
 		theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text },
 		setWidget: (_id: string, lines: string[] | undefined) => { widget = lines?.join("\n") ?? ""; },
@@ -56,14 +57,14 @@ try {
 	assert.ok(command);
 	await command("", ctx);
 	assert.equal(requests, 2);
-	assert.match(footer, /OpenRouter:\$3.42\/d,\$6.30\/\$25\//);
+	assert.equal(footer, "");
 	assert.match(widget, /key: [█░]+/);
 	lookups.length = 0;
 	mock.timers.tick(2000);
 	await setImmediate();
 	assert.equal(requests, proactive ? 4 : 2);
 	assert.deepEqual(lookups, proactive ? ["openrouter"] : []);
-	if (!proactive) assert.match(footer, /OpenRouter:--\/d,--\/\$25/);
+	if (!proactive) assert.equal(footer, "");
 	mock.timers.tick(1000);
 	await setImmediate();
 	assert.equal(requests, proactive ? 4 : 2);
