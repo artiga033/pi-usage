@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Removed all active model probing: pi-usage never issues model requests anymore, so monitoring consumes no tokens or quota. Usage now updates only from free read-only quota/balance endpoints (Codex `wham/usage`, Anthropic `oauth/usage`, OpenRouter, DeepSeek, Moonshot, MiniMax, Kimi Coding, Z.AI, OpenCode Go dashboard) and from passive response headers of normal conversation messages.
+- Codex, Anthropic (OAuth), and MiniMax no longer fall back to a paid model request when their usage endpoint fails; the endpoint error is reported instead.
+- GitHub Copilot, Anthropic API-key auth, OpenCode Zen, Xiaomi Token Plan, and Qwen Token Plan have no read-only endpoint, so they are updated exclusively from passive response headers and simply show no data until such headers arrive.
+- Removed the probe engine, probe model catalogs, and the `checked N/M models`/`available: N account models` display lines.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

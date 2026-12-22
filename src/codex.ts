@@ -7,7 +7,6 @@ import type {
 	PassiveUsageUpdate,
 } from "./types.ts";
 import {
-	CODEX_PROBE_MODEL,
 	OPENAI_CODEX_PROVIDER,
 	OPENAI_USAGE_URL,
 	extractAccountId,
@@ -15,16 +14,12 @@ import {
 import { readStoredCredential, resolveBoundProviderAuth } from "./auth.ts";
 import { clampPercent, errorText } from "./format.ts";
 import { jsonNumber, jsonObject } from "./json.ts";
-import { resolveProbeAuth, resolveProbeEndpoint } from "./probe.ts";
-import { bearerToken, mergeRequestHeaders, hasHeaderPrefix, headerValue, parseHeaderBool, parseHeaderNumber, parseRetryAfterSeconds, responseHeadersToRecord } from "./headers.ts";
+import { bearerToken, mergeRequestHeaders, hasHeaderPrefix, headerValue, parseHeaderBool, parseHeaderNumber, parseRetryAfterSeconds } from "./headers.ts";
 import {
-	cancelResponseBody,
 	fetchSameOriginWithTimeout,
 	piUsageUserAgent,
 	readErrorDetail,
-	readErrorMessage,
 	readResponseJson,
-	readResponseText,
 } from "./http.ts";
 
 // ───────── Codex Auth ─────────
@@ -163,10 +158,7 @@ const CODEX_USAGE_DEFAULTS: CodexUsage = {
 	creditsHasCredits: false,
 	creditsBalance: "",
 	creditsUnlimited: false,
-	source: "probe",
 };
-
-const PROBE_ERROR_BASE: CodexUsage = { ...CODEX_USAGE_DEFAULTS };
 
 export function parseCodexUsageHeaders(
 	headers: Record<string, string>,
@@ -233,75 +225,6 @@ export function parseCodexUsageHeaders(
 	return { usage, hasSignal: true };
 }
 
-// ───────── Probe Fallback ─────────
-
-export function resolveCodexProbeEndpoint(baseUrl: string): string {
-	return resolveProbeEndpoint(baseUrl, "openai-codex-responses");
-}
-
-async function checkCodexUsageWithProbe(token: string, accountId: string, signal?: AbortSignal, credentialBaseUrl = CODEX_BASE_URL, providerHeaders?: ProviderHeaders, ctx?: Pick<UsageContext, "modelRegistry">): Promise<CodexUsage> {
-	try {
-		const probe = { id: CODEX_PROBE_MODEL, api: "openai-codex-responses" as const, endpoint: resolveCodexProbeEndpoint(credentialBaseUrl) };
-		const fallback = { apiKey: token, baseUrl: credentialBaseUrl, headers: providerHeaders };
-		const auth = ctx ? await resolveProbeAuth(ctx, OPENAI_CODEX_PROVIDER, probe, fallback) : { ...fallback, endpoint: probe.endpoint };
-		const requestToken = bearerToken(auth.headers) ?? auth.apiKey;
-		const requestAccountId = headerValue(mergeRequestHeaders(auth.headers), "chatgpt-account-id")
-			?? (requestToken ? extractAccountId(requestToken) : undefined) ?? (requestToken === token ? accountId : undefined);
-		if (!requestToken || !requestAccountId) throw new Error("Codex authentication is missing a token-bound account ID");
-		const response = await fetchSameOriginWithTimeout(auth.endpoint, auth.baseUrl, {
-			method: "POST",
-			headers: mergeRequestHeaders({
-				...(requestToken && { Authorization: `Bearer ${requestToken}` }),
-				"chatgpt-account-id": requestAccountId,
-				"Content-Type": "application/json",
-				"OpenAI-Beta": "responses=experimental",
-				"accept": "text/event-stream",
-				"originator": "pi-usage",
-				"User-Agent": piUsageUserAgent(),
-			}, auth.headers),
-			body: JSON.stringify({
-				model: CODEX_PROBE_MODEL,
-				instructions: "Reply with just: ok",
-				input: [{ type: "message", role: "user", content: "hi" }],
-				store: false,
-				stream: true,
-			}),
-		}, signal);
-
-		const headers = responseHeadersToRecord(response);
-
-		if (response.ok) {
-			await cancelResponseBody(response);
-			return { ...(parseCodexUsageHeaders(headers, response.status)?.usage ?? CODEX_USAGE_DEFAULTS), source: "probe" };
-		}
-
-		if (response.status === 429) {
-			// parseCodexUsageHeaders always yields a result for 429 responses.
-			const usage = parseCodexUsageHeaders(headers, response.status)?.usage ?? { ...CODEX_USAGE_DEFAULTS };
-			usage.source = "probe";
-			usage.error = "Rate limited (429)";
-			applyResetsAtFromBody(usage, await readResponseText(response, signal).catch(() => ""));
-			return usage;
-		}
-
-		return { ...PROBE_ERROR_BASE, error: await readErrorMessage(response, `HTTP ${response.status}`, signal) };
-	} catch (e: unknown) {
-		return { ...PROBE_ERROR_BASE, error: errorText(e) };
-	}
-}
-
-/** Fill missing primary reset fields from the resets_at value in a 429 body. */
-function applyResetsAtFromBody(usage: CodexUsage, body: string): void {
-	try {
-		const resetsAt = Number(JSON.parse(body)?.error?.resets_at);
-		if (!Number.isFinite(resetsAt) || resetsAt <= 0) return;
-		if (!usage.primaryResetAt) usage.primaryResetAt = Math.round(resetsAt);
-		if (!usage.primaryResetAfterSeconds) {
-			usage.primaryResetAfterSeconds = Math.max(0, Math.round(resetsAt - Date.now() / 1000));
-		}
-	} catch { /* ignore malformed bodies */ }
-}
-
 // ───────── Public API ─────────
 
 export async function checkCodexUsage(
@@ -310,16 +233,9 @@ export async function checkCodexUsage(
 	signal?: AbortSignal,
 	credentialBaseUrl = CODEX_BASE_URL,
 	providerHeaders?: ProviderHeaders,
-	ctx?: Pick<UsageContext, "modelRegistry">,
 ): Promise<CodexUsage> {
 	const usageApiResult = await checkCodexUsageFromUsageApi(token, accountId, signal, credentialBaseUrl, providerHeaders);
-	if (usageApiResult.success || signal?.aborted) {
-		return usageApiResult.success ? usageApiResult.usage : { ...PROBE_ERROR_BASE, error: usageApiResult.error };
-	}
-
-	const probeResult = await checkCodexUsageWithProbe(token, accountId, signal, credentialBaseUrl, providerHeaders, ctx);
-	if (probeResult.error && !probeResult.rateLimited) {
-		probeResult.error = `${usageApiResult.error}; fallback probe: ${probeResult.error}`;
-	}
-	return probeResult;
+	return usageApiResult.success
+		? usageApiResult.usage
+		: { ...CODEX_USAGE_DEFAULTS, source: "usage_api", error: usageApiResult.error };
 }

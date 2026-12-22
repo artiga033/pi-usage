@@ -11,7 +11,7 @@
  *   Codex:        Uses OAuth token from pi's auth.json (same as openai-codex provider)
  *   Anthropic:    Uses OAuth token/API key from pi's auth.json or env
  *   Copilot:      Uses OAuth token from pi's auth.json (same as github-copilot provider)
- *   OpenCode Go:  Uses OPENCODE_API_KEY for model probes, plus optional
+ *   OpenCode Go:  Uses OPENCODE_API_KEY for shared authentication, plus optional
  *                 OPENCODE_GO_WORKSPACE_ID + OPENCODE_GO_AUTH_COOKIE for quota
  *   OpenCode Zen / compatible providers: Uses API keys from auth.json/env
  *   OpenRouter:   Uses resolved pi auth for daily spend, key budgets, and account credits
@@ -50,7 +50,7 @@ import { unrefTimer } from "./src/http.ts";
 import { mergeConcurrentFields, runIsolatedTask } from "./src/concurrent.ts";
 import { getCodexToken, checkCodexUsage, checkCodexUsageFromUsageApi, parseCodexUsageHeaders } from "./src/codex.ts";
 import { getAnthropicAuth, checkAnthropicUsage, parseAnthropicUsageHeaders } from "./src/anthropic.ts";
-import { getCopilotAuth, checkCopilotUsage, parseCopilotUsageHeaders } from "./src/copilot.ts";
+import { getCopilotAuth, parseCopilotUsageHeaders } from "./src/copilot.ts";
 import {
 	checkOpenCodeGoUsage,
 	getOpenCodeAuth,
@@ -65,7 +65,7 @@ import {
 	parseSubscriptionUsageHeaders,
 	QUOTA_WINDOW_KINDS,
 	type QuotaWindowKind,
-} from "./src/subscription-probe.ts";
+} from "./src/subscription-usage.ts";
 import { getSubscriptionProviderConfig, SUBSCRIPTION_PROVIDERS } from "./src/subscriptions.ts";
 import {
 	buildStartupUsageMessage,
@@ -169,15 +169,15 @@ const CODEX_REFRESH_FIELDS = [
 ] as const satisfies readonly (keyof CodexUsage)[];
 
 const ANTHROPIC_REFRESH_FIELDS = [
-	"authType", "fiveHour", "weekly", "checkedModels", "totalModels",
+	"authType", "fiveHour", "weekly",
 ] as const satisfies readonly (keyof AnthropicUsage)[];
 
 const COPILOT_REFRESH_FIELDS = [
-	"requests", "premiumRequests", "availableModels", "checkedModels", "totalModels",
+	"requests", "premiumRequests",
 ] as const satisfies readonly (keyof CopilotUsage)[];
 
 const SUBSCRIPTION_REFRESH_FIELDS = [
-	"plan", "rolling", "weekly", "monthly", "quotaSource", "checkedModels", "totalModels",
+	"plan", "rolling", "weekly", "monthly", "quotaSource",
 ] as const satisfies readonly (keyof SubscriptionUsage)[];
 
 const GO_REFRESH_FIELDS = [
@@ -188,7 +188,7 @@ function codexRefreshIsAuthoritative(result: CodexUsage): boolean {
 	return result.error === undefined || result.rateLimited;
 }
 
-function probeRefreshIsAuthoritative(result: { status: string }): boolean {
+function refreshIsAuthoritative(result: { status: string }): boolean {
 	return result.status !== "error";
 }
 
@@ -415,7 +415,8 @@ export default function (pi: ExtensionAPI) {
 			// stalled auth resolver or request must not delay or cancel its peers.
 			const runCheck = <T extends object>(
 				provider: string,
-				check: (providerSignal: AbortSignal) => Promise<T | undefined>,
+				/** `null` = no active data source; leave cached data untouched. */
+				check: (providerSignal: AbortSignal) => Promise<T | undefined | null>,
 				current: () => T | undefined,
 				refreshFields: readonly (keyof T)[],
 				apply: (result: T) => void,
@@ -432,7 +433,9 @@ export default function (pi: ExtensionAPI) {
 						refreshTimedOut = true;
 					} else if (outcome.status === "fulfilled") {
 						const result = outcome.value;
-						if (!result) {
+						if (result === null) {
+							// No active data source for this provider; cached data stands.
+						} else if (result === undefined) {
 							if (passiveHeaderRevision(provider) === passiveRevision) onUnavailable?.();
 						} else {
 							const merged = passiveHeaderRevision(provider) === passiveRevision
@@ -452,11 +455,11 @@ export default function (pi: ExtensionAPI) {
 				}));
 			};
 
-			// Prefer probing the currently selected model so reported limits match its tier.
+			// The selected model identifies per-model quota rows where a provider has them.
 			const selected = ctx.model;
 			const preferredFor = (provider: string) => selected?.provider === provider ? selected : undefined;
 
-			// Check Codex; activity scheduler or recent passive headers defer auto probes.
+			// Check Codex; activity scheduler or recent passive headers defer auto refreshes.
 			const skipCodexCheck = trigger === "auto"
 				&& (CODEX_RESPONSE_REFRESH_ENABLED || passiveUpdateIsFresh(OPENAI_CODEX_PROVIDER) || recentCodexUsageRequest());
 			if (!skipCodexCheck) {
@@ -467,7 +470,7 @@ export default function (pi: ExtensionAPI) {
 						if (!codexAuth || providerSignal.aborted) return undefined;
 						codexUsageRequestAt = Date.now();
 						codexResponseCleanTicks = 0;
-						return checkCodexUsage(codexAuth.token, codexAuth.accountId, providerSignal, codexAuth.baseUrl, codexAuth.headers, ctx);
+						return checkCodexUsage(codexAuth.token, codexAuth.accountId, providerSignal, codexAuth.baseUrl, codexAuth.headers);
 					},
 					() => codexUsage,
 					CODEX_REFRESH_FIELDS,
@@ -478,7 +481,7 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			// Check Anthropic Claude Pro/Max; recent passive headers defer auto probes.
+			// Check Anthropic Claude Pro/Max; recent passive headers defer auto refreshes.
 			const skipAnthropicCheck = trigger === "auto"
 				&& passiveUpdateIsFresh(ANTHROPIC_PROVIDER)
 				&& ![anthropicUsage?.fiveHour, anthropicUsage?.weekly].some(quotaWindowIsExpired);
@@ -487,20 +490,21 @@ export default function (pi: ExtensionAPI) {
 					ANTHROPIC_PROVIDER,
 					async (providerSignal) => {
 						const anthropicAuth = await getAnthropicAuth(ctx);
-						return anthropicAuth && !providerSignal.aborted
-							? checkAnthropicUsage(ctx, anthropicAuth, providerSignal, selected)
-							: undefined;
+						if (!anthropicAuth || providerSignal.aborted) return undefined;
+						const result = await checkAnthropicUsage(anthropicAuth, providerSignal);
+						return result === null && anthropicUsage?.authType === "oauth" ? undefined : result;
 					},
 					() => anthropicUsage,
 					ANTHROPIC_REFRESH_FIELDS,
 					(result) => { anthropicUsage = normalizeAnthropicResetTimes(result); },
-					probeRefreshIsAuthoritative,
+					refreshIsAuthoritative,
 					undefined,
 					() => { anthropicUsage = undefined; },
 				);
 			}
 
-			// Check GitHub Copilot; recent passive headers defer auto probes.
+			// GitHub Copilot exposes no read-only quota endpoint; passive response
+			// headers are the only source, so no active request is made.
 			const skipCopilotCheck = trigger === "auto"
 				&& passiveUpdateIsFresh(GITHUB_COPILOT_PROVIDER)
 				&& ![copilotUsage?.requests, copilotUsage?.premiumRequests].some(quotaWindowIsExpired);
@@ -509,20 +513,19 @@ export default function (pi: ExtensionAPI) {
 					GITHUB_COPILOT_PROVIDER,
 					async (providerSignal) => {
 						const copilotAuth = await getCopilotAuth(ctx);
-						return copilotAuth && !providerSignal.aborted
-							? checkCopilotUsage(ctx, copilotAuth, providerSignal, selected)
-							: undefined;
+						if (!copilotAuth || providerSignal.aborted) return undefined;
+						return null;
 					},
 					() => copilotUsage,
 					COPILOT_REFRESH_FIELDS,
 					(result) => { copilotUsage = normalizeCopilotResetTimes(result); },
-					probeRefreshIsAuthoritative,
+					refreshIsAuthoritative,
 					undefined,
 					() => { copilotUsage = undefined; },
 				);
 			}
 
-			// Check OpenCode Go; passive model headers can defer probes, but dashboard quota still needs proactive fetches.
+			// Check OpenCode Go; passive model headers can defer checks, but dashboard quota still needs proactive fetches.
 			const goQuotaState = getOpenCodeGoQuotaConfig();
 			const skipGoCheck = trigger === "auto"
 				&& passiveUpdateIsFresh(OPENCODE_GO_PROVIDER)
@@ -535,12 +538,14 @@ export default function (pi: ExtensionAPI) {
 					async (providerSignal) => {
 						const goAuth = await getOpenCodeAuth(ctx);
 						if (providerSignal.aborted || (!goAuth && !goQuotaState.config && !goQuotaState.error)) return undefined;
-						return checkOpenCodeGoUsage(ctx, goAuth, goQuotaState, providerSignal, preferredFor(OPENCODE_GO_PROVIDER));
+						// Without a dashboard quota config there is no active data source.
+						if (!goQuotaState.config && !goQuotaState.error) return null;
+						return checkOpenCodeGoUsage(goQuotaState, providerSignal);
 					},
 					() => goUsage,
 					GO_REFRESH_FIELDS,
 					(result) => { goUsage = normalizeSubscriptionResetTimes(result); },
-					probeRefreshIsAuthoritative,
+					refreshIsAuthoritative,
 					reconcileOpenCodeGoRefresh,
 					() => { goUsage = undefined; },
 				);
@@ -584,9 +589,10 @@ export default function (pi: ExtensionAPI) {
 					providerConfig.provider,
 					async (providerSignal) => {
 						const providerAuth = await getSubscriptionAuth(ctx, providerConfig);
-						return providerAuth && !providerSignal.aborted
-							? checkSubscriptionProviderUsage(ctx, providerConfig, providerAuth, providerSignal, preferredFor(providerConfig.provider))
-							: undefined;
+						if (!providerAuth || providerSignal.aborted) return undefined;
+						// Providers without a read-only usage endpoint rely on passive headers.
+						if (!providerConfig.usageApi) return null;
+						return checkSubscriptionProviderUsage(providerConfig, providerAuth, providerSignal);
 					},
 					() => subscriptionUsages.get(providerConfig.provider),
 					SUBSCRIPTION_REFRESH_FIELDS,
@@ -597,7 +603,7 @@ export default function (pi: ExtensionAPI) {
 							subscriptionUsages.set(providerConfig.provider, normalizeSubscriptionResetTimes(result));
 						}
 					},
-					probeRefreshIsAuthoritative,
+					refreshIsAuthoritative,
 					undefined,
 					() => { subscriptionUsages.delete(providerConfig.provider); },
 				);
@@ -626,7 +632,6 @@ export default function (pi: ExtensionAPI) {
 						const auth = await getMinimaxAuth(ctx, minimaxConfig);
 						return auth && !providerSignal.aborted
 							? checkMinimaxUsage(minimaxConfig, auth, providerSignal, {
-								ctx,
 								preferredModel: preferredFor(minimaxConfig.provider),
 							})
 							: undefined;
@@ -840,7 +845,7 @@ export default function (pi: ExtensionAPI) {
 
 	// ── /usage command ──
 	pi.registerCommand("usage", {
-		description: "Refresh usage limits for Codex, Anthropic, Copilot, OpenCode, and compatible providers, plus balance accounting and MiniMax quota",
+		description: "Refresh usage from read-only quota and balance endpoints; providers without one rely on response headers from normal messages",
 		handler: async (_args, ctx) => {
 			await refreshUsage(ctx, "manual");
 		},

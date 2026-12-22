@@ -23,13 +23,11 @@ export interface CodexUsage {
 	creditsHasCredits: boolean;
 	creditsBalance: string;
 	creditsUnlimited: boolean;
-	source?: "usage_api" | "probe" | "headers";
+	source?: "usage_api" | "headers";
 	error?: string;
 }
 
 export type GoModelStatus = "available" | "rate_limited" | "credits_error" | "error" | "no_key";
-export type SubscriptionProbeApi = "openai-completions" | "openai-responses" | "anthropic-messages";
-export type GoProbeApi = Extract<SubscriptionProbeApi, "openai-completions" | "anthropic-messages">;
 
 export type AnthropicAuthType = "oauth" | "api_key";
 
@@ -71,25 +69,12 @@ export interface CopilotOAuthCredential extends CodexOAuthCredential {
 
 export type AuthJson = Record<string, AuthApiKeyCredential | CodexOAuthCredential | undefined>;
 
-export interface SubscriptionProbeModel {
-	id: string;
-	api: SubscriptionProbeApi;
-	endpoint: string;
-	costRank: number;
-	headers?: Record<string, string>;
-}
-
-export interface GoCheckModel extends SubscriptionProbeModel {
-	api: GoProbeApi;
-}
-
 export interface CopilotAuth {
 	token?: string;
 	headers?: ProviderHeaders;
 	source: string;
 	baseUrl: string;
 	enterpriseDomain?: string;
-	availableModelIds?: string[];
 }
 
 export interface CopilotRateLimitWindow {
@@ -110,10 +95,7 @@ export interface CopilotUsage {
 	status: GoModelStatus;
 	workingModel?: string;
 	rateLimitedModel?: string;
-	checkedModels?: number;
-	totalModels?: number;
-	availableModels?: number;
-	source?: "probe" | "headers";
+	source?: "headers";
 	requests?: CopilotRateLimitWindow;
 	premiumRequests?: CopilotRateLimitWindow;
 	retryAfterSeconds?: number;
@@ -134,10 +116,8 @@ export interface AnthropicUsage {
 	status: GoModelStatus;
 	workingModel?: string;
 	rateLimitedModel?: string;
-	checkedModels?: number;
-	totalModels?: number;
 	authType?: AnthropicAuthType;
-	source?: "usage_api" | "probe" | "headers";
+	source?: "usage_api" | "headers";
 	fiveHour?: AnthropicUsageWindow;   // 5-hour subscription window
 	weekly?: AnthropicUsageWindow;     // 7-day subscription window
 	retryAfterSeconds?: number;
@@ -174,21 +154,19 @@ export interface SubscriptionUsage {
 	workingModel?: string;
 	rateLimitedModel?: string;
 	plan?: string;
-	checkedModels?: number;
-	totalModels?: number;
 	quotaSource?: string;
 	rolling?: SubscriptionQuotaWindow;
 	weekly?: SubscriptionQuotaWindow;
 	monthly?: SubscriptionQuotaWindow;
 	retryAfterSeconds?: number;
 	retryResetAt?: number;
-	source?: "usage_api" | "probe" | "headers";
+	source?: "usage_api" | "headers";
 	errorMessage?: string;
 	error?: string;
 }
 
 export interface OpenCodeGoUsage extends SubscriptionUsage {
-	/** Dashboard quota fetch/parse failure, shown alongside probe results. */
+	/** Dashboard quota fetch/parse failure, shown alongside header-based results. */
 	quotaError?: string;
 }
 

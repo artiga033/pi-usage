@@ -7,11 +7,9 @@ import type {
 	MinimaxUsage,
 	SelectedModel,
 	SubscriptionQuotaWindow,
-	SubscriptionUsage,
 	UsageApiWindows,
 	UsageContext,
 } from "./types.ts";
-import type { SubscriptionProviderConfig } from "./subscription-probe.ts";
 import { resolveBoundProviderAuth } from "./auth.ts";
 import { runIsolatedTask } from "./concurrent.ts";
 import { CHECK_TIMEOUT_MS } from "./config.ts";
@@ -25,7 +23,6 @@ import {
 	readResponseJson,
 } from "./http.ts";
 import { jsonNumber, jsonObject } from "./json.ts";
-import { checkSubscriptionProviderUsage } from "./subscription-probe.ts";
 
 export type MinimaxKeyKind = "token-plan" | "account-balance";
 
@@ -100,8 +97,6 @@ interface MinimaxResponseError {
 	code?: number;
 }
 
-const MINIMAX_AUTH_ERROR_CODES = new Set([1003, 1004, 1016, 2049]);
-
 function responseError(payload: unknown): MinimaxResponseError | undefined {
 	const root = jsonObject(payload);
 	if (!root) return { message: "Invalid response" };
@@ -124,10 +119,6 @@ function responseError(payload: unknown): MinimaxResponseError | undefined {
 		}
 	}
 	return undefined;
-}
-
-function isMinimaxAuthError(error: MinimaxResponseError | undefined): boolean {
-	return error?.code !== undefined && MINIMAX_AUTH_ERROR_CODES.has(error.code);
 }
 
 function parsePercent(value: unknown): number | undefined {
@@ -347,7 +338,6 @@ async function fetchMinimaxJson(
 }
 
 export interface MinimaxCheckOptions {
-	ctx?: Pick<UsageContext, "modelRegistry">;
 	preferredModel?: SelectedModel;
 }
 
@@ -373,17 +363,6 @@ async function checkMinimaxAccountBalance(
 	return { ...identity, ...balance };
 }
 
-function minimaxTokenPlanProbeConfig(config: MinimaxProviderConfig): SubscriptionProviderConfig {
-	return {
-		provider: config.provider,
-		label: config.label,
-		shortLabel: config.shortLabel,
-		supportedApis: ["anthropic-messages"],
-		preferredModelIds: config.preferredModelIds,
-		quotaHeaderPrefixes: ["minimax"],
-	};
-}
-
 function exhaustedWindows(windows: UsageApiWindows): boolean {
 	return [windows.rolling, windows.weekly, windows.monthly].some(
 		(window) => (window?.usedPercent ?? 0) >= 100 || (window?.remainingPercent ?? 100) <= 0,
@@ -405,15 +384,12 @@ async function checkMinimaxTokenPlan(
 	const root = minimaxUsageRoot(config, auth);
 	const fetched = await fetchMinimaxJson(`${root}${MINIMAX_TOKEN_PLAN_PATH}`, auth, signal);
 	let usageApiError: string | undefined;
-	let skipFallback = false;
 	if (fetched.error) {
 		usageApiError = `${config.label} usage API: ${fetched.error}`;
-		skipFallback = fetched.status === 401 || fetched.status === 403;
 	} else {
 		const responseFailure = responseError(fetched.payload);
 		if (responseFailure) {
 			usageApiError = `${config.label} usage API: ${responseFailure.message}`;
-			skipFallback = isMinimaxAuthError(responseFailure);
 		} else {
 			const parsed = parseMinimaxTokenPlan(fetched.payload, options.preferredModel?.id);
 			if (parsed.error) {
@@ -436,48 +412,15 @@ async function checkMinimaxTokenPlan(
 		}
 	}
 
-	if (signal?.aborted) {
-		return {
-			...identity,
-			available: false,
-			status: "error",
-			source: "usage_api",
-			...(usageApiError && { errorMessage: usageApiError, error: usageApiError }),
-		};
-	}
-
-	// Only fall back to a paid model probe for a recognized plan API key, and
-	// never when the quota endpoint explicitly rejected authentication/access.
-	const canFallbackToProbe = Boolean(auth.apiKey) && minimaxKeyKind(auth.apiKey) === "token-plan";
-	if (skipFallback || !canFallbackToProbe) {
-		return {
-			...identity,
-			available: false,
-			status: "error",
-			source: "usage_api",
-			...(usageApiError && { errorMessage: usageApiError, error: usageApiError }),
-		};
-	}
-
-	const probeConfig = minimaxTokenPlanProbeConfig(config);
-	const probeUsage: SubscriptionUsage = options.ctx
-		? await checkSubscriptionProviderUsage(options.ctx, probeConfig, auth, signal, options.preferredModel)
-		: {
-			provider: config.provider,
-			label: config.label,
-			shortLabel: config.shortLabel,
-			available: false,
-			status: "error",
-			error: "fallback probe unavailable",
-			errorMessage: "fallback probe unavailable",
-		};
-	const result: MinimaxTokenPlanUsage = { ...probeUsage, kind: "token-plan" };
-	if (usageApiError && result.status === "error") {
-		const mergedError = `${usageApiError}; fallback probe: ${result.errorMessage ?? result.error ?? "failed"}`;
-		result.errorMessage = mergedError;
-		result.error = mergedError;
-	}
-	return result;
+	// The read-only quota endpoint is the only source for token plans; there is
+	// no fallback model request.
+	return {
+		...identity,
+		available: false,
+		status: "error",
+		source: "usage_api",
+		...(usageApiError && { errorMessage: usageApiError, error: usageApiError }),
+	};
 }
 
 /** Check MiniMax usage, routing plan keys to quota and `sk-api-` keys to balance. */

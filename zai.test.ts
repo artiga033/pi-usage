@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkSubscriptionProviderUsage } from "./src/subscription-probe.ts";
+import { checkSubscriptionProviderUsage } from "./src/subscription-usage.ts";
 import { getSubscriptionProviderConfig, SUBSCRIPTION_PROVIDERS } from "./src/subscriptions.ts";
 import { BIGMODEL_QUOTA_URL, parseBigModelQuota, parseZaiPlan, parseZaiUsagePayload, ZAI_QUOTA_URL } from "./src/zai.ts";
 import { renderSubscriptionWindows } from "./src/render.ts";
-import type { UsageContext } from "./src/types.ts";
 
 const fixture = {
 	code: 200,
@@ -18,13 +17,6 @@ const fixture = {
 		],
 	},
 };
-
-const ctx = {
-	modelRegistry: {
-		find: () => undefined,
-		getProvider: () => undefined,
-	},
-} as unknown as Pick<UsageContext, "modelRegistry">;
 
 test("Z.AI/BigModel parser maps TOKENS_LIMIT entries to rolling then weekly windows", () => {
 	const parsed = parseBigModelQuota(fixture);
@@ -94,7 +86,8 @@ test("Z.AI and Z.AI Coding CN call their dedicated quota endpoints with raw auth
 			assert.equal(headers.get("accept"), "application/json");
 			return Response.json(fixture);
 		});
-		const usage = await checkSubscriptionProviderUsage(ctx, config, { apiKey: "test-key", baseUrl });
+		const usage = await checkSubscriptionProviderUsage(config, { apiKey: "test-key", baseUrl });
+		assert.ok(usage);
 		assert.equal(usage.source, "usage_api");
 		assert.equal(usage.status, "available");
 		assert.equal(usage.plan, "max");
@@ -104,85 +97,40 @@ test("Z.AI and Z.AI Coding CN call their dedicated quota endpoints with raw auth
 	}
 });
 
-test("Z.AI quota endpoint misses its origin binding and falls back to a bounded probe", async (t) => {
+test("Z.AI quota endpoint on a foreign origin is refused without sending credentials", async (t) => {
 	const config = getSubscriptionProviderConfig("zai")!;
 	const requests: string[] = [];
-	t.mock.method(globalThis, "fetch", async (requestUrl: string, init: RequestInit) => {
+	t.mock.method(globalThis, "fetch", async (requestUrl: string) => {
 		requests.push(requestUrl);
-		assert.equal(new Headers(init.headers).get("authorization"), "Bearer proxy-key");
 		return new Response(null, { status: 200 });
 	});
-	const proxy = {
-		modelRegistry: {
-			find: () => undefined,
-			getProvider: (provider: string) => provider === "zai"
-				? {
-					baseUrl: "https://proxy.example/v1",
-					getModels: () => [{
-						id: "glm-test",
-						api: "openai-completions",
-						baseUrl: "https://proxy.example/v1",
-						cost: { input: 1, output: 1 },
-					}],
-				}
-				: undefined,
-		},
-	} as unknown as Pick<UsageContext, "modelRegistry">;
-	const usage = await checkSubscriptionProviderUsage(proxy, config, { apiKey: "proxy-key", baseUrl: "https://proxy.example/v1" });
-	assert.equal(usage.status, "available");
-	assert.equal(usage.source, "probe");
-	assert.deepEqual(requests, ["https://proxy.example/v1/chat/completions"]);
+	const usage = await checkSubscriptionProviderUsage(config, { apiKey: "proxy-key", baseUrl: "https://proxy.example/v1" });
+	assert.ok(usage);
+	assert.equal(usage.status, "error");
+	assert.match(usage.error ?? "", /Refusing credentialed request/);
+	assert.deepEqual(requests, []);
 });
 
-test("Qwen Token Plan regional and individual providers are registered for probing", () => {
+test("Qwen Token Plan regional and individual providers are registered", () => {
 	for (const provider of ["qwen-token-plan", "qwen-token-plan-cn", "qwen-token-plan-individual"]) {
 		const config = SUBSCRIPTION_PROVIDERS.find((entry) => entry.provider === provider);
 		assert.ok(config, `${provider} should be registered`);
-		assert.deepEqual(config.supportedApis, ["openai-completions"]);
-		assert.ok(config.preferredModelIds?.includes("qwen3.6-flash"));
 	}
 	assert.equal(getSubscriptionProviderConfig("qwen-token-plan-cn")?.envKeys?.[0], "QWEN_TOKEN_PLAN_CN_API_KEY");
 });
 
-test("Qwen Token Plan probes the configured openai-completions endpoint", async (t) => {
+test("Qwen Token Plan has no usage endpoint and skips active checks entirely", async (t) => {
 	const config = getSubscriptionProviderConfig("qwen-token-plan")!;
-	const baseUrl = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
-	const ctx = {
-		modelRegistry: {
-			find: () => undefined,
-			getProvider: (provider: string) => provider === config.provider
-				? {
-					baseUrl,
-					getModels: () => [{
-						id: "qwen3.6-flash",
-						api: "openai-completions",
-						baseUrl,
-						cost: { input: 1, output: 1 },
-					}],
-				}
-				: undefined,
-		},
-	} as unknown as Pick<UsageContext, "modelRegistry">;
+	assert.equal(config.usageApi, undefined);
 	let calls = 0;
-	t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-		calls++;
-		assert.equal(url, `${baseUrl}/chat/completions`);
-		assert.equal(init.method, "POST");
-		assert.equal(init.redirect, "error");
-		assert.equal(new Headers(init.headers).get("authorization"), "Bearer qwen-key");
-		assert.equal(JSON.parse(String(init.body)).model, "qwen3.6-flash");
-		return new Response(null, {
-			status: 200,
-			headers: {
-				"x-qwen-token-plan-rolling-used-percent": "25",
-				"x-qwen-token-plan-weekly-used-percent": "50",
-			},
-		});
+	t.mock.method(globalThis, "fetch", async () => {
+		calls += 1;
+		return new Response(null, { status: 200 });
 	});
-	const usage = await checkSubscriptionProviderUsage(ctx, config, { apiKey: "qwen-key", baseUrl });
-	assert.equal(calls, 1);
-	assert.equal(usage.status, "available");
-	assert.equal(usage.workingModel, "qwen3.6-flash");
-	assert.equal(usage.rolling?.usedPercent, 25);
-	assert.equal(usage.weekly?.usedPercent, 50);
+	const usage = await checkSubscriptionProviderUsage(config, {
+		apiKey: "qwen-key",
+		baseUrl: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+	});
+	assert.equal(usage, null);
+	assert.equal(calls, 0);
 });

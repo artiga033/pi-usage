@@ -201,7 +201,7 @@ test("MiniMax regional providers register roots, env keys, and currencies", () =
 	assert.equal(getMinimaxProviderConfig(undefined), undefined);
 });
 
-test("MiniMax token plan uses the read-only quota endpoint before any probe", async (t) => {
+test("MiniMax token plan uses the read-only quota endpoint", async (t) => {
 	const calls: string[] = [];
 	t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
 		calls.push(url);
@@ -242,7 +242,7 @@ test("MiniMax token plan uses the read-only quota endpoint before any probe", as
 	assert.deepEqual(calls, [`https://api.minimax.cn${MINIMAX_TOKEN_PLAN_PATH}`]);
 });
 
-test("MiniMax pay-as-you-go sk-api keys use account balance without a model probe", async (t) => {
+test("MiniMax pay-as-you-go sk-api keys use the account balance endpoint", async (t) => {
 	const calls: string[] = [];
 	t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
 		calls.push(url);
@@ -302,92 +302,25 @@ test("MiniMax pay-as-you-go surfaces business, origin, abort, and timeout failur
 	assert.match(timedOut.kind === "account-balance" ? timedOut.error ?? "" : "", /timed out/);
 });
 
-test("MiniMax token plan falls back to a bounded probe when quota endpoint fails", async (t) => {
-	const requests: Array<{ url: string; body?: string }> = [];
-	const ctx = {
-		modelRegistry: {
-			find: () => undefined,
-			getProvider: (provider: string) => provider === "minimax"
-				? {
-					baseUrl: "https://api.minimax.io/anthropic",
-					getModels: () => [{
-						id: "MiniMax-M3",
-						api: "anthropic-messages",
-						baseUrl: "https://api.minimax.io/anthropic",
-						cost: { input: 1, output: 1 },
-					}],
-				}
-				: undefined,
-		},
-	} as unknown as Pick<UsageContext, "modelRegistry">;
-	t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-		requests.push({ url, body: typeof init.body === "string" ? init.body : undefined });
-		if (url.endsWith("/v1/token_plan/remains")) {
-			return Response.json({ base_resp: { status_code: 999, status_msg: "temporary failure" } });
-		}
-		assert.equal(url, "https://api.minimax.io/anthropic/v1/messages");
-		assert.equal(init.method, "POST");
-		assert.equal(init.redirect, "error");
-		assert.equal(new Headers(init.headers).get("x-api-key"), "regular-api-key");
-		assert.equal(JSON.parse(String(init.body)).model, "MiniMax-M3");
-		return new Response(null, { status: 200 });
+test("MiniMax token plan reports quota endpoint failures without a model request", async (t) => {
+	const urls: string[] = [];
+	t.mock.method(globalThis, "fetch", async (url: string) => {
+		urls.push(url);
+		return Response.json({ base_resp: { status_code: 999, status_msg: "temporary failure" } });
 	});
 	const usage = await checkMinimaxUsage(globalConfig, {
 		apiKey: "regular-api-key",
 		baseUrl: "https://api.minimax.io/anthropic",
-	}, undefined, { ctx });
-	assert.equal(usage.kind, "token-plan");
-	if (usage.kind !== "token-plan") return;
-	assert.equal(usage.status, "available");
-	assert.equal(usage.source, "probe");
-	assert.equal(usage.workingModel, "MiniMax-M3");
-	assert.equal(requests.length, 2);
-});
-
-test("MiniMax token plan reports merged quota and probe errors", async (t) => {
-	t.mock.method(globalThis, "fetch", async (url: string) => url.endsWith("/v1/token_plan/remains")
-		? Response.json({ base_resp: { status_code: 999, status_msg: "temporary failure" } })
-		: new Response("probe failed", { status: 500 }));
-	const usage = await checkMinimaxUsage(globalConfig, {
-		apiKey: "regular-api-key",
-		baseUrl: "https://api.minimax.io/anthropic",
-	}, undefined, {
-		ctx: {
-			modelRegistry: {
-				find: () => undefined,
-				getProvider: () => ({
-					baseUrl: "https://api.minimax.io/anthropic",
-					getModels: () => [{
-						id: "MiniMax-M3",
-						api: "anthropic-messages",
-						baseUrl: "https://api.minimax.io/anthropic",
-					}],
-				}),
-			},
-		} as unknown as Pick<UsageContext, "modelRegistry">,
 	});
 	assert.equal(usage.kind, "token-plan");
 	if (usage.kind !== "token-plan") return;
 	assert.equal(usage.status, "error");
 	assert.match(usage.error ?? "", /temporary failure/);
-	assert.match(usage.error ?? "", /fallback probe/);
+	assert.deepEqual(urls, [`https://api.minimax.io${MINIMAX_TOKEN_PLAN_PATH}`]);
 });
 
-test("MiniMax token plan auth failures skip the paid probe fallback", async (t) => {
+test("MiniMax token plan auth failures report the usage API error", async (t) => {
 	const urls: string[] = [];
-	const ctx = {
-		modelRegistry: {
-			find: () => undefined,
-			getProvider: () => ({
-				baseUrl: "https://api.minimax.io/anthropic",
-				getModels: () => [{
-					id: "MiniMax-M3",
-					api: "anthropic-messages",
-					baseUrl: "https://api.minimax.io/anthropic",
-				}],
-			}),
-		},
-	} as unknown as Pick<UsageContext, "modelRegistry">;
 	t.mock.method(globalThis, "fetch", async (url: string) => {
 		urls.push(url);
 		return Response.json({ base_resp: { status_code: 1003, status_msg: "key not allowed" } });
@@ -395,30 +328,16 @@ test("MiniMax token plan auth failures skip the paid probe fallback", async (t) 
 	const usage = await checkMinimaxUsage(globalConfig, {
 		apiKey: "regular-api-key",
 		baseUrl: "https://api.minimax.io/anthropic",
-	}, undefined, { ctx });
+	});
 	assert.equal(usage.kind, "token-plan");
 	if (usage.kind !== "token-plan") return;
 	assert.equal(usage.status, "error");
 	assert.match(usage.error ?? "", /key not allowed/);
-	assert.doesNotMatch(usage.error ?? "", /fallback probe/);
 	assert.deepEqual(urls, [`https://api.minimax.io${MINIMAX_TOKEN_PLAN_PATH}`]);
 });
 
-test("MiniMax header-only credentials do not trigger a paid fallback probe", async (t) => {
+test("MiniMax header-only credentials read the quota endpoint without a model request", async (t) => {
 	const urls: string[] = [];
-	const ctx = {
-		modelRegistry: {
-			find: () => undefined,
-			getProvider: () => ({
-				baseUrl: "https://api.minimax.io/anthropic",
-				getModels: () => [{
-					id: "MiniMax-M3",
-					api: "anthropic-messages",
-					baseUrl: "https://api.minimax.io/anthropic",
-				}],
-			}),
-		},
-	} as unknown as Pick<UsageContext, "modelRegistry">;
 	t.mock.method(globalThis, "fetch", async (url: string) => {
 		urls.push(url);
 		return Response.json({ base_resp: { status_code: 999, status_msg: "temporary failure" } });
@@ -426,7 +345,7 @@ test("MiniMax header-only credentials do not trigger a paid fallback probe", asy
 	const usage = await checkMinimaxUsage(globalConfig, {
 		headers: { Authorization: "Bearer header-key" },
 		baseUrl: "https://api.minimax.io/anthropic",
-	}, undefined, { ctx });
+	});
 	assert.equal(usage.kind, "token-plan");
 	if (usage.kind !== "token-plan") return;
 	assert.equal(usage.status, "error");

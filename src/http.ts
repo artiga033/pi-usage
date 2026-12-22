@@ -1,7 +1,6 @@
 import * as os from "node:os";
 import { CHECK_TIMEOUT_MS, MAX_BODY_BYTES } from "./config.ts";
 import { sanitizeDisplayText } from "./format.ts";
-import { jsonObject } from "./json.ts";
 
 // ───────── HTTP Helpers ─────────
 
@@ -163,19 +162,6 @@ export async function cancelResponseBody(response: Response): Promise<void> {
 	try {
 		await response.body?.cancel();
 	} catch { /* ignore */ }
-}
-
-/** Error message from a JSON error body, or the fallback when unparsable. */
-export async function readErrorMessage(response: Response, fallback: string, signal?: AbortSignal): Promise<string> {
-	try {
-		const body = await readResponseText(response, signal);
-		const parsed = jsonObject(JSON.parse(body));
-		const messages = [jsonObject(parsed?.error)?.message, parsed?.message, parsed?.detail];
-		const message = messages.find((value): value is string => typeof value === "string" && value.length > 0);
-		return message !== undefined ? sanitizeDisplayText(message, 160) || fallback : fallback;
-	} catch {
-		return fallback;
-	}
 }
 
 /** Short error detail from a response body, falling back to the HTTP status. */

@@ -5,17 +5,13 @@ import { afterEach, describe, it, mock } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { checkAnthropicUsageFromUsageApi } from "./src/anthropic.ts";
 import { checkCodexUsageFromUsageApi } from "./src/codex.ts";
-import { checkCopilotUsage } from "./src/copilot.ts";
 import { CHECK_TIMEOUT_MS, MAX_BODY_BYTES } from "./src/config.ts";
-import { readErrorMessage } from "./src/http.ts";
 import { parseKimiUsagePayload } from "./src/kimi.ts";
 import { checkOpenCodeGoUsage } from "./src/opencode-go.ts";
-import { checkSubscriptionUsageApi } from "./src/subscription-probe.ts";
+import { checkSubscriptionUsageApi } from "./src/subscription-usage.ts";
 import { parseZaiUsagePayload } from "./src/zai.ts";
-import type { UsageContext } from "./src/types.ts";
 
 const realFetch = globalThis.fetch;
-const ctx = { modelRegistry: { find: () => undefined, getProvider: () => undefined } } as unknown as Pick<UsageContext, "modelRegistry">;
 const kimiConfig = {
 	provider: "kimi-coding", label: "Kimi Coding", shortLabel: "Kimi",
 	usageApi: { url: "https://api.kimi.com/coding/v1/usages", parse: parseKimiUsagePayload },
@@ -54,7 +50,7 @@ const endpoints: Endpoint[] = [...jsonEndpoints, {
 	name: "OpenCode Go",
 	body: "rollingUsage:$R[1]={usagePercent:12,resetInSec:60}",
 	check: async (signal) => {
-		const usage = await checkOpenCodeGoUsage(ctx, undefined, {
+		const usage = await checkOpenCodeGoUsage({
 			config: { workspaceId: "test-workspace", authCookie: "test-cookie", source: "test" },
 		}, signal);
 		return { success: usage.available, error: usage.error ?? usage.quotaError };
@@ -227,19 +223,5 @@ describe("quota field validation", () => {
 		}
 		assert.equal(parseKimiUsagePayload({ usage: { resetTime: "2030-01-01T00:00:00Z" } }), undefined);
 		assert.equal(parseKimiUsagePayload({ usage: { limit: 100, used: 12, resetTime: {} } })?.weekly?.resetAt, undefined);
-	});
-});
-
-describe("probe error JSON validation", () => {
-	afterEach(() => { globalThis.fetch = realFetch; });
-	it("uses an HTTP fallback when error fields are not strings", async () => {
-		for (const value of [null, false, 12, {}, []]) {
-			const body = { error: { message: value }, message: value, detail: value };
-			assert.equal(await readErrorMessage(Response.json(body), "HTTP 500"), "HTTP 500");
-			globalThis.fetch = async () => Response.json(body, { status: 500 });
-			const usage = await checkCopilotUsage(ctx, { token: "test-token", source: "test", baseUrl: "https://api.githubcopilot.com" });
-			assert.equal(usage.status, "error");
-			assert.match(usage.errorMessage ?? "", /HTTP 500/);
-		}
 	});
 });

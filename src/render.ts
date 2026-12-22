@@ -113,21 +113,18 @@ function sectionLines(fmt: Fmt, title: string, titleColor: ThemeColor, subtitle:
 	return [fmt("dim", DIVIDER), `${fmt(titleColor, title)} ${fmt("dim", subtitle)}`];
 }
 
-interface ProbeDetails {
+interface UsageDetails {
 	status: GoModelStatus;
 	workingModel?: string;
 	rateLimitedModel?: string;
-	checkedModels?: number;
-	totalModels?: number;
-	availableModels?: number;
 	retryAfterSeconds?: number;
 	retryResetAt?: number;
 	errorMessage?: string;
 	error?: string;
 }
 
-/** Trailing detail lines shared by the probe-based providers. */
-function detailLines(usage: ProbeDetails, modelNoun: string, hasWindowData: boolean, fmt: Fmt): string[] {
+/** Trailing detail lines shared by the header-based providers. */
+function detailLines(usage: UsageDetails, hasWindowData: boolean, fmt: Fmt): string[] {
 	const lines: string[] = [];
 	const limited = usage.status === "rate_limited" || usage.status === "credits_error";
 	const retryDuration = resetDuration(usage.retryResetAt, usage.retryAfterSeconds);
@@ -135,10 +132,6 @@ function detailLines(usage: ProbeDetails, modelNoun: string, hasWindowData: bool
 		lines.push(`  ${fmt("warning", `retry: ${retryDuration}`)}`);
 	}
 	if (usage.workingModel) lines.push(`  ${fmt("dim", `working: ${sanitizeDisplayText(usage.workingModel, 80)}`)}`);
-	if (usage.checkedModels && usage.totalModels) {
-		lines.push(`  ${fmt("dim", `checked: ${usage.checkedModels}/${usage.totalModels} ${modelNoun} models`)}`);
-	}
-	if (usage.availableModels) lines.push(`  ${fmt("dim", `available: ${usage.availableModels} account models`)}`);
 	if (usage.rateLimitedModel) lines.push(`  ${fmt("warning", `limited: ${sanitizeDisplayText(usage.rateLimitedModel, 80)}`)}`);
 	const error = usage.errorMessage || usage.error;
 	if (error) lines.push(`  ${fmt("dim", sanitizeDisplayText(error, 80))}`);
@@ -215,7 +208,7 @@ export function renderAnthropicWindows(anthropic: AnthropicUsage, fmt: Fmt, useC
 			{ label: "5hr", usedPercent: anthropic.fiveHour?.utilizationPercent, resetAt: anthropic.fiveHour?.resetAt, resetAfterSeconds: anthropic.fiveHour?.resetAfterSeconds },
 			{ label: "week", usedPercent: anthropic.weekly?.utilizationPercent, resetAt: anthropic.weekly?.resetAt, resetAfterSeconds: anthropic.weekly?.resetAfterSeconds },
 		], 6, fmt, useColor),
-		...detailLines(anthropic, "Anthropic", Boolean(anthropic.fiveHour || anthropic.weekly), fmt),
+		...detailLines(anthropic, Boolean(anthropic.fiveHour || anthropic.weekly), fmt),
 	];
 }
 
@@ -235,7 +228,7 @@ export function renderCopilotWindows(copilot: CopilotUsage, fmt: Fmt, useColor: 
 			`— ${COPILOT_STATUS_TEXT[copilot.status]}`,
 		),
 		...windowLines(windows, 8, fmt, useColor, " used"),
-		...detailLines(copilot, "Copilot", windows.some((window) => window.usedPercent !== undefined), fmt),
+		...detailLines(copilot, windows.some((window) => window.usedPercent !== undefined), fmt),
 	];
 }
 
@@ -257,7 +250,7 @@ export function renderSubscriptionWindows(subscription: SubscriptionUsage, fmt: 
 			`— ${GO_STATUS_TEXT[subscription.status]}${plan ? ` · ${plan}` : ""}`,
 		),
 		...windowLines(windows, 7, fmt, useColor, " used"),
-		...detailLines(subscription, subscription.shortLabel, windows.some((window) => window.usedPercent !== undefined), fmt),
+		...detailLines(subscription, windows.some((window) => window.usedPercent !== undefined), fmt),
 	];
 }
 
@@ -631,7 +624,7 @@ export function codexUsageHasData(codex: CodexUsage | undefined): codex is Codex
 	return codex !== undefined && (codex.error === undefined || codex.rateLimited);
 }
 
-/** True when a probe-based provider is configured (anything but no_key). */
+/** True when a provider is configured (anything but no_key). */
 export function usageHasData<T extends { status: GoModelStatus }>(usage: T | undefined): usage is T {
 	return usage !== undefined && usage.status !== "no_key";
 }

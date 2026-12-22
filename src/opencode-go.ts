@@ -1,12 +1,10 @@
 import type {
 	BoundProviderAuth,
-	GoCheckModel,
 	OpenCodeGoQuotaConfig,
 	OpenCodeGoQuotaConfigState,
 	OpenCodeGoQuotaResult,
 	OpenCodeGoUsage,
 	PassiveUsageUpdate,
-	SelectedModel,
 	SubscriptionQuotaWindow,
 	UsageContext,
 } from "./types.ts";
@@ -14,31 +12,15 @@ import { OPENCODE_GO_DASHBOARD_URL_PREFIX, OPENCODE_GO_PROVIDER } from "./config
 import { clampPercent, errorText, truncate } from "./format.ts";
 import { cancelResponseBody, fetchWithTimeout, piUsageUserAgent, readResponseText } from "./http.ts";
 import {
-	checkSubscriptionProviderUsage,
 	getSubscriptionAuth,
 	parseQuotaWindow,
 	parseSubscriptionUsageHeaders,
 	QUOTA_WINDOW_KINDS,
 	type QuotaWindowKind,
 	type SubscriptionProviderConfig,
-} from "./subscription-probe.ts";
+} from "./subscription-usage.ts";
 
 // ───────── Constants ─────────
-
-const PREFERRED_GO_PROBE_MODEL = "qwen3.5-plus";
-
-const DOCUMENTED_GO_MODELS: GoCheckModel[] = [
-	{ id: PREFERRED_GO_PROBE_MODEL, api: "openai-completions", endpoint: "https://opencode.ai/zen/go/v1/chat/completions", costRank: 1 },
-	{ id: "minimax-m2.5", api: "anthropic-messages", endpoint: "https://opencode.ai/zen/go/v1/messages", costRank: 2 },
-	{ id: "minimax-m2.7", api: "anthropic-messages", endpoint: "https://opencode.ai/zen/go/v1/messages", costRank: 3 },
-	{ id: "qwen3.6-plus", api: "openai-completions", endpoint: "https://opencode.ai/zen/go/v1/chat/completions", costRank: 4 },
-	{ id: "mimo-v2-omni", api: "openai-completions", endpoint: "https://opencode.ai/zen/go/v1/chat/completions", costRank: 5 },
-	{ id: "kimi-k2.5", api: "openai-completions", endpoint: "https://opencode.ai/zen/go/v1/chat/completions", costRank: 6 },
-	{ id: "glm-5", api: "openai-completions", endpoint: "https://opencode.ai/zen/go/v1/chat/completions", costRank: 7 },
-	{ id: "kimi-k2.6", api: "openai-completions", endpoint: "https://opencode.ai/zen/go/v1/chat/completions", costRank: 8 },
-	{ id: "mimo-v2-pro", api: "openai-completions", endpoint: "https://opencode.ai/zen/go/v1/chat/completions", costRank: 9 },
-	{ id: "glm-5.1", api: "openai-completions", endpoint: "https://opencode.ai/zen/go/v1/chat/completions", costRank: 10 },
-];
 
 const OPENCODE_GO_PROVIDER_CONFIG: SubscriptionProviderConfig = {
 	provider: OPENCODE_GO_PROVIDER,
@@ -46,9 +28,6 @@ const OPENCODE_GO_PROVIDER_CONFIG: SubscriptionProviderConfig = {
 	shortLabel: "Go",
 	authProviderIds: [OPENCODE_GO_PROVIDER, "opencode"],
 	envKeys: ["OPENCODE_API_KEY"],
-	supportedApis: ["openai-completions", "anthropic-messages"],
-	preferredModelIds: [PREFERRED_GO_PROBE_MODEL],
-	documentedModels: DOCUMENTED_GO_MODELS,
 	quotaHeaderPrefixes: ["opencode-go", "opencode"],
 };
 
@@ -193,13 +172,13 @@ async function checkOpenCodeGoQuota(configState: OpenCodeGoQuotaConfigState, sig
 
 // ───────── Public API ─────────
 
-/** Provider identity fields for usages built outside the generic probe. */
+/** Provider identity fields for usages built outside the shared subscription checks. */
 function goIdentity(): Pick<OpenCodeGoUsage, "provider" | "label" | "shortLabel"> {
 	const { provider, label, shortLabel } = OPENCODE_GO_PROVIDER_CONFIG;
 	return { provider, label, shortLabel };
 }
 
-/** Defined dashboard quota fields; never clobbers probe results with undefined. */
+/** Defined dashboard quota fields; never clobbers header-based results with undefined. */
 function quotaFields(quota: OpenCodeGoQuotaResult): Partial<OpenCodeGoUsage> {
 	const fields: Partial<OpenCodeGoUsage> = {};
 	if (quota.source !== undefined) fields.quotaSource = quota.source;
@@ -210,15 +189,12 @@ function quotaFields(quota: OpenCodeGoQuotaResult): Partial<OpenCodeGoUsage> {
 }
 
 export async function checkOpenCodeGoUsage(
-	ctx: Pick<UsageContext, "modelRegistry">,
-	auth: BoundProviderAuth | undefined,
 	configState: OpenCodeGoQuotaConfigState,
 	signal?: AbortSignal,
-	preferredModel?: SelectedModel,
 ): Promise<OpenCodeGoUsage> {
 	const quota = await checkOpenCodeGoQuota(configState, signal);
 
-	// Dashboard quota is authoritative; skip the model probe when it is available.
+	// Dashboard quota is authoritative when it carries usage data.
 	if (hasGoQuotaData(quota)) {
 		const exhausted = [quota.rolling, quota.weekly, quota.monthly]
 			.some((window) => window?.usedPercent !== undefined && window.usedPercent >= 100);
@@ -234,6 +210,14 @@ export async function checkOpenCodeGoUsage(
 		return { ...goIdentity(), available: false, status: "error", error: "OpenCode Go check aborted" };
 	}
 
-	const modelCheck = await checkSubscriptionProviderUsage(ctx, OPENCODE_GO_PROVIDER_CONFIG, auth, signal, preferredModel);
-	return { ...modelCheck, ...quotaFields(quota), quotaError: quota.error };
+	const error = quota.error ?? "OpenCode Go quota dashboard is not configured";
+	return {
+		...goIdentity(),
+		available: false,
+		status: "error",
+		...quotaFields(quota),
+		quotaError: error,
+		error,
+		errorMessage: error,
+	};
 }

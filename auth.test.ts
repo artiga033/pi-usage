@@ -9,12 +9,12 @@ import { getAnthropicAuth, checkAnthropicUsage } from "./src/anthropic.ts";
 import { resolveBoundProviderAuth, resolveProviderAuth } from "./src/auth.ts";
 import { getCodexToken, checkCodexUsage, checkCodexUsageFromUsageApi } from "./src/codex.ts";
 import { agentDir } from "./src/config.ts";
-import { getCopilotAuth, checkCopilotUsage } from "./src/copilot.ts";
+import { getCopilotAuth } from "./src/copilot.ts";
 import { bearerToken, hasCredentialHeaders, mergeProviderHeaders, mergeRequestHeaders } from "./src/headers.ts";
 import { checkOpenRouterUsage, getOpenRouterAuth } from "./src/openrouter.ts";
-import { checkSubscriptionProviderUsage, getSubscriptionAuth } from "./src/subscription-probe.ts";
-import type { SubscriptionProviderConfig } from "./src/subscription-probe.ts";
-import type { SubscriptionProbeApi, UsageContext } from "./src/types.ts";
+import { checkSubscriptionProviderUsage, getSubscriptionAuth } from "./src/subscription-usage.ts";
+import type { SubscriptionProviderConfig } from "./src/subscription-usage.ts";
+import type { UsageContext } from "./src/types.ts";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 const testAgentDir = mkdtempSync(join(tmpdir(), "pi-usage-auth-"));
@@ -118,31 +118,19 @@ test("agent directory resolution matches Pi for default, absolute, relative and 
 	}
 });
 
-test("Anthropic gateways use resolved bearer headers without manufacturing an API key", async (t) => {
+test("Anthropic API-key gateways resolve auth without manufacturing keys or requests", async (t) => {
 	const baseUrl = "https://gateway.example/anthropic";
-	const model = { provider: "anthropic", id: "gateway-model", api: "anthropic-messages", baseUrl };
 	const ctx = context("anthropic", {
 		baseUrl,
 		headers: { AUTHORIZATION: "Bearer gateway-token", "X-Gateway": "required", "x-remove": null },
-	}, [{ ...model, headers: { "X-Model": "model", "X-Remove": "remove", authorization: "Bearer model-token" } }]);
-	let requests = 0;
-	t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
-		requests++;
-		assert.equal(String(url), `${baseUrl}/v1/messages`);
-		assert.equal(init.method, "POST");
-		assert.equal(init.redirect, "error");
-		const headers = new Headers(init.headers);
-		assert.equal(headers.get("authorization"), "Bearer gateway-token");
-		assert.equal(headers.get("x-api-key"), null);
-		assert.equal(headers.get("x-model"), "model");
-		assert.equal(headers.get("x-gateway"), "required");
-		assert.equal(headers.get("x-remove"), null);
-		return new Response(null, { status: 200 });
-	});
+	}, [{ provider: "anthropic", id: "gateway-model", api: "anthropic-messages", baseUrl }]);
+	const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("must not fetch"); });
 	const auth = await getAnthropicAuth(ctx);
 	assert.equal(auth?.type, "api_key");
-	assert.equal((await checkAnthropicUsage(ctx, auth, undefined, model)).status, "available");
-	assert.equal(requests, 1);
+	assert.equal(auth?.headers?.["X-Gateway"], "required");
+	// Plain API keys have no usage endpoint; they rely on passive headers only.
+	assert.equal(await checkAnthropicUsage(auth), null);
+	assert.equal(fetch.mock.callCount(), 0);
 });
 
 test("Anthropic OAuth resolved through headers keeps the free quota endpoint and extra headers", async (t) => {
@@ -161,76 +149,23 @@ test("Anthropic OAuth resolved through headers keeps the free quota endpoint and
 	});
 	const auth = await getAnthropicAuth(ctx);
 	assert.equal(auth?.type, "oauth");
-	assert.equal((await checkAnthropicUsage(ctx, auth)).source, "usage_api");
+	const usage = await checkAnthropicUsage(auth);
+	assert.ok(usage);
+	assert.equal(usage.source, "usage_api");
 });
 
-test("Anthropic API keys preserve supplemental provider headers", async (t) => {
-	const ctx = context("anthropic", { apiKey: "api-key", baseUrl: "https://gateway.example", headers: { "X-Gateway": "required" } });
-	t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
-		const headers = new Headers(init.headers);
-		assert.equal(headers.get("x-api-key"), "api-key");
-		assert.equal(headers.get("x-gateway"), "required");
-		return new Response(null, { status: 200 });
-	});
-	assert.equal((await checkAnthropicUsage(ctx, await getAnthropicAuth(ctx))).status, "available");
-});
-
-test("Copilot supports header-only auth and same-origin model headers", async (t) => {
+test("Copilot resolves header-only auth without making any request", async (t) => {
 	const baseUrl = "https://copilot.gateway.example";
 	const ctx = context("github-copilot", {
 		baseUrl, headers: { "X-Gateway-Key": "secret", Authorization: null, "x-remove": null },
-	}, [{ id: "gpt-test", api: "openai-completions", baseUrl, headers: { "X-Model": "model", "X-Remove": "remove" } }]);
-	t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
-		assert.equal(String(url), `${baseUrl}/chat/completions`);
-		assert.equal(init.redirect, "error");
-		const headers = new Headers(init.headers);
-		assert.equal(headers.get("x-gateway-key"), "secret");
-		assert.equal(headers.get("authorization"), null);
-		assert.equal(headers.get("x-model"), "model");
-		assert.equal(headers.get("x-remove"), null);
-		return new Response(null, { status: 200 });
-	});
-	assert.equal((await checkCopilotUsage(ctx, await getCopilotAuth(ctx))).status, "available");
+	}, [{ id: "gpt-test", api: "openai-completions", baseUrl, headers: { "X-Model": "model" } }]);
+	const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("must not fetch"); });
+	const auth = await getCopilotAuth(ctx);
+	assert.equal(auth?.baseUrl, baseUrl);
+	assert.equal(auth?.headers?.["X-Gateway-Key"], "secret");
+	// Copilot has no read-only quota endpoint; passive headers are the only source.
+	assert.equal(fetch.mock.callCount(), 0);
 });
-
-test("Copilot never copies foreign-origin model credentials to its resolved endpoint", async (t) => {
-	const ctx = context("github-copilot", {
-		baseUrl: "https://copilot.gateway.example", apiKey: "copilot-token", headers: { "X-Gateway": "required" },
-	}, [{ id: "gpt-test", api: "openai-completions", baseUrl: "https://foreign.example", headers: { "X-Foreign-Secret": "foreign-secret" } }]);
-	t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
-		const headers = new Headers(init.headers);
-		assert.equal(headers.get("authorization"), "Bearer copilot-token");
-		assert.equal(headers.get("x-gateway"), "required");
-		assert.equal(headers.get("x-foreign-secret"), null);
-		return new Response(null, { status: 200 });
-	});
-	assert.equal((await checkCopilotUsage(ctx, await getCopilotAuth(ctx))).status, "available");
-});
-
-for (const api of ["openai-completions", "openai-responses", "anthropic-messages"] satisfies SubscriptionProbeApi[]) {
-	for (const apiKey of [undefined, "fallback-key"]) {
-		test(`${api} probes preserve ${apiKey ? "key-plus-header" : "header-only"} authentication`, async (t) => {
-			const baseUrl = "https://gateway.example/v1";
-			const config: SubscriptionProviderConfig = { provider: "demo", label: "Demo", shortLabel: "Demo" };
-			const ctx = context("demo", {
-				apiKey, baseUrl,
-				headers: { authorization: "Bearer resolved-token", "x-api-key": null, "X-Gateway": "required", "x-remove": null },
-			}, [{ id: "demo-model", api, baseUrl, headers: { Authorization: "Bearer model-token", "X-Model": "model", "X-Remove": "remove" } }]);
-			t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
-				assert.equal(new URL(String(url)).origin, "https://gateway.example");
-				assert.equal(init.redirect, "error");
-				const headers = new Headers(init.headers);
-				assert.equal(headers.get("authorization"), "Bearer resolved-token");
-				assert.equal(headers.get("x-api-key"), null);
-				assert.equal(headers.get("x-gateway"), "required");
-				assert.equal(headers.get("x-model"), "model");
-				assert.equal(headers.get("x-remove"), null);
-				return new Response(null, { status: 200 });
-			});
-			assert.equal((await checkSubscriptionProviderUsage(ctx, config, await getSubscriptionAuth(ctx, config))).status, "available");
-		});
-	}
-}
 
 test("dedicated subscription quota endpoints preserve header-only authentication", async (t) => {
 	const config: SubscriptionProviderConfig = {
@@ -246,10 +181,12 @@ test("dedicated subscription quota endpoints preserve header-only authentication
 		assert.equal(headers.get("authorization"), null);
 		return Response.json({});
 	});
-	assert.equal((await checkSubscriptionProviderUsage(ctx, config, await getSubscriptionAuth(ctx, config))).source, "usage_api");
+	const usage = await checkSubscriptionProviderUsage(config, await getSubscriptionAuth(ctx, config));
+	assert.ok(usage);
+	assert.equal(usage.source, "usage_api");
 });
 
-test("header-only subscription credentials cannot reach a foreign quota endpoint or model", async (t) => {
+test("header-only subscription credentials cannot reach a foreign quota endpoint", async (t) => {
 	const config: SubscriptionProviderConfig = {
 		provider: "demo", label: "Demo", shortLabel: "Demo",
 		usageApi: { url: "https://foreign.example/usage", parse: () => ({ rolling: { usedPercent: 0 } }) },
@@ -258,7 +195,8 @@ test("header-only subscription credentials cannot reach a foreign quota endpoint
 		baseUrl: "https://gateway.example", headers: { Authorization: "Bearer gateway-token" },
 	}, [{ id: "foreign-model", api: "openai-completions", baseUrl: "https://foreign.example" }]);
 	const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("must not fetch"); });
-	const result = await checkSubscriptionProviderUsage(ctx, config, await getSubscriptionAuth(ctx, config));
+	const result = await checkSubscriptionProviderUsage(config, await getSubscriptionAuth(ctx, config));
+	assert.ok(result);
 	assert.equal(result.status, "error");
 	assert.match(result.error!, /Refusing credentialed request/);
 	assert.equal(fetch.mock.callCount(), 0);
@@ -283,7 +221,7 @@ test("OpenRouter accounting preserves header-only auth and rejects a foreign cre
 	assert.equal(fetch.mock.callCount(), 2);
 });
 
-test("Codex resolves bearer and account headers and preserves them on quota and fallback requests", async (t) => {
+test("Codex resolves bearer and account headers and preserves them on quota requests", async (t) => {
 	const ctx = context("openai-codex", {
 		baseUrl: "https://chatgpt.com/backend-api",
 		headers: { Authorization: "Bearer opaque-token", "ChatGPT-Account-Id": "header-account", "X-Gateway": "required", "User-Agent": null },
@@ -292,7 +230,7 @@ test("Codex resolves bearer and account headers and preserves them on quota and 
 	assert.ok(auth);
 	assert.equal(auth.accountId, "header-account");
 	assert.equal(auth.token, "opaque-token");
-	let fallback = false;
+	let fail = false;
 	const fetch = t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
 		const headers = new Headers(init.headers);
 		assert.equal(headers.get("authorization"), "Bearer opaque-token");
@@ -300,16 +238,18 @@ test("Codex resolves bearer and account headers and preserves them on quota and 
 		assert.equal(headers.get("x-gateway"), "required");
 		assert.equal(headers.get("user-agent"), null);
 		assert.equal(init.redirect, "error");
-		if (String(url).endsWith("/usage")) return fallback ? new Response(null, { status: 500 }) : Response.json(codexPayload());
-		assert.equal(String(url), "https://chatgpt.com/backend-api/codex/responses");
-		return new Response(null, { status: 200, headers: { "x-codex-primary-used-percent": "42" } });
+		assert.ok(String(url).endsWith("/usage"));
+		return fail ? new Response(null, { status: 500 }) : Response.json(codexPayload());
 	});
 	assert.equal((await checkCodexUsage(auth.token, auth.accountId, undefined, auth.baseUrl, auth.headers)).primaryUsedPercent, 42);
-	fallback = true;
-	assert.equal((await checkCodexUsage(auth.token, auth.accountId, undefined, auth.baseUrl, auth.headers)).source, "probe");
-	assert.equal(fetch.mock.callCount(), 3);
+	fail = true;
+	const failed = await checkCodexUsage(auth.token, auth.accountId, undefined, auth.baseUrl, auth.headers);
+	assert.equal(failed.source, "usage_api");
+	assert.match(failed.error ?? "", /HTTP 500/);
+	// Only the read-only usage endpoint is contacted; no model request is made.
+	assert.equal(fetch.mock.callCount(), 2);
 	const rejected = await checkCodexUsageFromUsageApi(auth.token, auth.accountId, undefined, "https://foreign.example", auth.headers);
 	assert.equal(rejected.success, false);
 	if (!rejected.success) assert.match(rejected.error, /Refusing credentialed request/);
-	assert.equal(fetch.mock.callCount(), 3);
+	assert.equal(fetch.mock.callCount(), 2);
 });

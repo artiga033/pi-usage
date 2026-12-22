@@ -5,12 +5,10 @@ import type {
 	AnthropicUsageWindow,
 	GoModelStatus,
 	PassiveUsageUpdate,
-	SelectedModel,
 	UsageContext,
 } from "./types.ts";
 import {
 	ANTHROPIC_PROVIDER,
-	ANTHROPIC_PROBE_MODEL,
 	ANTHROPIC_USAGE_URL,
 } from "./config.ts";
 import { resolveBoundProviderAuth } from "./auth.ts";
@@ -28,43 +26,16 @@ import {
 	retryResetFields,
 } from "./headers.ts";
 import {
-	fetchSameOrigin,
 	fetchSameOriginWithTimeout,
-	isSameHttpOrigin,
-	piUsageUserAgent,
 	readErrorDetail,
 	readResponseJson,
 } from "./http.ts";
-import {
-	modelCostRank,
-	probeProviderUsage,
-	resolveProbeEndpoint,
-	resolveProbeAuth,
-	sortModelsByPreference,
-	type PiModelLike,
-} from "./probe.ts";
 
 // ───────── Constants ─────────
 
 const CLAUDE_CODE_VERSION = "2.1.75";
 const ANTHROPIC_BASE_URL = "https://api.anthropic.com";
-const CLAUDE_CODE_SYSTEM_PROMPT = "You are Claude Code, Anthropic's official CLI for Claude.";
 const ANTHROPIC_BETA = "claude-code-20250219,oauth-2025-04-20";
-
-const PREFERRED_ANTHROPIC_PROBE_MODELS = [
-	ANTHROPIC_PROBE_MODEL,
-	"claude-haiku-4-5",
-	"claude-sonnet-4-5",
-	"claude-sonnet-4-0",
-	"claude-3-5-haiku-latest",
-];
-
-interface AnthropicCheckModel {
-	id: string;
-	endpoint: string;
-	costRank: number;
-	headers?: ProviderHeaders;
-}
 
 export type AnthropicUsageApiResult =
 	| { success: true; usage: AnthropicUsage }
@@ -138,8 +109,6 @@ export function parseAnthropicUsageHeaders(
 		weekly,
 		workingModel: available ? modelId ?? previous?.workingModel : previous?.workingModel,
 		rateLimitedModel: rateLimited ? modelId ?? previous?.rateLimitedModel : previous?.rateLimitedModel,
-		checkedModels: previous?.checkedModels,
-		totalModels: previous?.totalModels,
 		...retryResetFields(rateLimited, retryAfterSeconds, previous),
 		errorMessage: rateLimited
 			? retryAfterSeconds > 0 ? `Rate limited; retry after ${retryAfterSeconds}s` : "Rate limited"
@@ -218,148 +187,25 @@ export async function checkAnthropicUsageFromUsageApi(
 	}
 }
 
-// ───────── Model Probing (API-key auth and OAuth fallback) ─────────
-
-async function getAnthropicCheckModels(
-	ctx: Pick<UsageContext, "modelRegistry">,
-	auth: AnthropicAuth,
-	preferredModel?: SelectedModel,
-): Promise<AnthropicCheckModel[]> {
-	const modelsById = new Map<string, AnthropicCheckModel>();
-	const addModel = (model: AnthropicCheckModel): void => {
-		if (isSameHttpOrigin(model.endpoint, auth.baseUrl) && !modelsById.has(model.id)) {
-			modelsById.set(model.id, model);
-		}
-	};
-
-	const providerModels = ctx.modelRegistry.getProvider(ANTHROPIC_PROVIDER)?.getModels() ?? [];
-	for (const model of providerModels as readonly PiModelLike[]) {
-		if (model.api !== "anthropic-messages") continue;
-		addModel({
-			id: model.id,
-			endpoint: resolveProbeEndpoint(model.baseUrl, "anthropic-messages"),
-			costRank: modelCostRank(model),
-			headers: model.headers,
-		});
-	}
-
-	// Prefer the currently selected Anthropic model when it shares the auth origin.
-	const preferredId = preferredModel?.provider === ANTHROPIC_PROVIDER && preferredModel.api === "anthropic-messages"
-		? preferredModel.id
-		: undefined;
-	if (preferredId && !modelsById.has(preferredId)) {
-		addModel({
-			id: preferredId,
-			endpoint: resolveProbeEndpoint(preferredModel!.baseUrl, "anthropic-messages"),
-			costRank: -1,
-		});
-	}
-
-	// Missing catalog models are probed relative to the URL bound to this key,
-	// never at an independent hard-coded origin.
-	for (const [index, id] of PREFERRED_ANTHROPIC_PROBE_MODELS.entries()) {
-		addModel({
-			id,
-			endpoint: resolveProbeEndpoint(auth.baseUrl, "anthropic-messages"),
-			costRank: index + 1,
-		});
-	}
-
-	return sortModelsByPreference(
-		Array.from(modelsById.values()),
-		preferredId ? [preferredId, ...PREFERRED_ANTHROPIC_PROBE_MODELS] : PREFERRED_ANTHROPIC_PROBE_MODELS,
-	);
-}
-
-function anthropicProbeHeaders(auth: AnthropicAuth): Record<string, string> {
-	const headers: Record<string, string> = {
-		"Accept": "application/json",
-		"Content-Type": "application/json",
-		"anthropic-version": "2023-06-01",
-		"anthropic-dangerous-direct-browser-access": "true",
-	};
-
-	if (auth.type === "oauth" && auth.token) {
-		Object.assign(headers, anthropicOAuthHeaders(auth.token));
-	} else {
-		if (auth.token && !bearerToken(auth.headers)) headers["x-api-key"] = auth.token;
-		headers["User-Agent"] = piUsageUserAgent();
-	}
-
-	return headers;
-}
-
-function anthropicProbeBody(auth: AnthropicAuth, model: AnthropicCheckModel): Record<string, unknown> {
-	const body: Record<string, unknown> = {
-		model: model.id,
-		max_tokens: 1,
-		stream: false,
-		messages: [{ role: "user", content: "Reply with exactly: ok" }],
-	};
-
-	if (auth.type === "oauth") {
-		body.system = [{ type: "text", text: CLAUDE_CODE_SYSTEM_PROMPT }];
-	}
-
-	return body;
-}
-
-export function isAnthropicModelUnavailable(message: string): boolean {
-	return /model.*(disabled|not.*found|unsupported|unavailable|not.*available|does not exist|invalid)|unsupported.*model/i.test(message);
-}
-
-async function checkAnthropicUsageWithProbe(ctx: Pick<UsageContext, "modelRegistry">, auth: AnthropicAuth, signal?: AbortSignal, preferredModel?: SelectedModel): Promise<AnthropicUsage> {
-	return probeProviderUsage<AnthropicCheckModel, AnthropicUsage>({
-		label: "Anthropic",
-		models: await getAnthropicCheckModels(ctx, auth, preferredModel),
-		signal,
-		request: async (model, probeSignal) => {
-			const resolved = await resolveProbeAuth(ctx, ANTHROPIC_PROVIDER, { ...model, api: "anthropic-messages" }, {
-				apiKey: auth.token, headers: auth.headers, baseUrl: auth.baseUrl, source: auth.source,
-			});
-			const token = bearerToken(resolved.headers) ?? resolved.apiKey;
-			const requestAuth: AnthropicAuth = {
-				...auth, token, headers: resolved.headers,
-				type: token === auth.token ? auth.type : inferAnthropicAuthType(token),
-			};
-			return fetchSameOrigin(resolved.endpoint, resolved.baseUrl, {
-				method: "POST",
-				headers: mergeRequestHeaders(anthropicProbeHeaders(requestAuth), model.headers, resolved.headers),
-				body: JSON.stringify(anthropicProbeBody(requestAuth, model)),
-				signal: probeSignal,
-			});
-		},
-		parseHeaders: (headers, status, modelId) => parseAnthropicUsageHeaders(headers, status, modelId)?.usage,
-		classifyError: (status, message) =>
-			status === 429 ? "rate_limited" : isAnthropicModelUnavailable(message) ? "unavailable" : "failed",
-		emptyUsage: () => ({ available: false, status: "error", authType: auth.type }),
-	});
-}
-
 // ───────── Public API ─────────
 
-export async function checkAnthropicUsage(ctx: Pick<UsageContext, "modelRegistry">, auth: AnthropicAuth | undefined, signal?: AbortSignal, preferredModel?: SelectedModel): Promise<AnthropicUsage> {
-	if (!auth) {
-		return { available: false, status: "no_key" };
-	}
+export async function checkAnthropicUsage(
+	auth: AnthropicAuth | undefined,
+	signal?: AbortSignal,
+): Promise<AnthropicUsage | undefined | null> {
+	if (!auth) return undefined;
+	// Plain API keys have no subscription usage endpoint; passive rate-limit
+	// response headers are the only source for them.
+	if (auth.type !== "oauth" || !auth.token) return null;
 
-	// Claude Pro/Max: read the free usage endpoint (no model request, no extra-usage billing).
-	if (auth.type === "oauth" && auth.token) {
-		const usageApiResult = await checkAnthropicUsageFromUsageApi(auth.token, signal, auth.baseUrl, auth.headers);
-		if (usageApiResult.success) return usageApiResult.usage;
-		if (signal?.aborted) {
-			return { available: false, status: "error", authType: "oauth", source: "usage_api", error: usageApiResult.error };
-		}
-
-		// Endpoint unavailable — fall back to a probe that surfaces the unified rate-limit headers.
-		const probeResult = await checkAnthropicUsageWithProbe(ctx, auth, signal, preferredModel);
-		if (probeResult.status === "error" && !probeResult.fiveHour && !probeResult.weekly) {
-			const probeError = probeResult.errorMessage || probeResult.error;
-			probeResult.error = `${usageApiResult.error}; fallback probe: ${probeError ?? "failed"}`;
-		}
-		return probeResult;
-	}
-
-	// API-key auth has no subscription usage endpoint; probe for availability only.
-	return checkAnthropicUsageWithProbe(ctx, auth, signal, preferredModel);
+	const usageApiResult = await checkAnthropicUsageFromUsageApi(auth.token, signal, auth.baseUrl, auth.headers);
+	if (usageApiResult.success) return usageApiResult.usage;
+	return {
+		available: false,
+		status: "error",
+		authType: "oauth",
+		source: "usage_api",
+		error: usageApiResult.error,
+		errorMessage: usageApiResult.error,
+	};
 }

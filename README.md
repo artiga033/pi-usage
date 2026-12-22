@@ -16,7 +16,8 @@ Compared with [timm-u/pi-usage](https://github.com/timm-u/pi-usage), this fork a
 
 - Private OpenCode Go quota config enforcement on POSIX systems (`0600`) before reading browser auth cookies.
 - Authentication and model discovery through pi v0.85's session-owned model registry, including provider-managed OAuth refresh and effective custom-provider base URLs.
-- Provider credentials are bound to their resolved HTTP origin; proactive probes reject cross-origin endpoints and all authenticated checks reject redirects.
+- Provider credentials are bound to their resolved HTTP origin; proactive checks reject cross-origin endpoints and all authenticated checks reject redirects.
+- No active model probing at all: usage is read only from free read-only quota/balance endpoints and from response headers of your normal messages, so the monitor never consumes tokens or quota.
 - Bounded response-body reads to reduce hang and memory-exhaustion risk; incomplete bodies are rejected on timeout or cancellation even if the received prefix is parseable.
 - Runtime validation of usage-endpoint JSON so malformed windows cannot masquerade as unused quota. Valid windows remain usable when optional fields are malformed.
 
@@ -27,13 +28,13 @@ Compared with [timm-u/pi-usage](https://github.com/timm-u/pi-usage), this fork a
 - Color-coded footer usage/reset chunks for Codex, Anthropic, GitHub Copilot, OpenCode Go/Zen, and compatible subscription providers, with labels dimmed.
 - Configurable persistent widget display; default startup report includes enable instructions.
 - Safer config/model handling for falsy environment values and missing OpenCode Go model cost data.
-- Cancellation of unused response bodies to avoid stalled probe connections.
+- Cancellation of unused response bodies to avoid stalled connections.
 
 ## What It Does
 
 When pi starts up, **pi-usage** automatically:
 
-1. **Codex** — Calls the ChatGPT usage endpoint first, then falls back to a minimal Codex backend request only if that usage endpoint fails. It shows your:
+1. **Codex** — Calls the free ChatGPT usage endpoint (no model request). It shows your:
    - **5hr window** usage percentage, when the plan exposes it
    - **Weekly window** usage percentage
    - Reset times for the available windows
@@ -44,33 +45,30 @@ When pi starts up, **pi-usage** automatically:
    - **Weekly (7-day) window** utilization percentage
    - Reset times for both windows
    - Whether Claude is **available** or **rate limited**
-   - (API-key auth has no subscription usage endpoint, so it only reports availability via a minimal probe)
+   - (API-key auth has no subscription usage endpoint; its display updates only from passive response headers)
 
-3. **GitHub Copilot** — Uses the same GitHub Copilot OAuth token that pi uses. It shows:
+3. **GitHub Copilot** — Uses the same GitHub Copilot OAuth token that pi uses. GitHub exposes no quota API to pi-usage, so Copilot data comes only from passive response headers of your normal messages. It shows:
    - Whether Copilot models are **available** or **rate limited**
    - Generic request rate-limit percentages when GitHub exposes `x-ratelimit-*` headers
    - Premium-request quota percentages if GitHub exposes Copilot quota headers in the future
-   - Which low-cost Copilot model was checked
 
-4. **OpenCode Go** — Checks the dashboard quota first, then probes Go models only if dashboard scraping is not configured or fails. It shows:
+4. **OpenCode Go** — Reads the free dashboard quota when configured. It shows:
    - **Rolling, weekly, and monthly usage percentages** from the OpenCode Go dashboard, when configured
    - Reset times for all dashboard quota windows
    - Whether Go models are **available** or **rate limited**
    - Which specific model is working
    - Error details if credits are exhausted
-   - How many documented Go models were checked before a result was found
 
-5. **OpenCode Zen and compatible subscriptions** — Supports OpenCode Zen (`opencode`), Kimi Coding, Z.AI, Z.AI Coding CN, Xiaomi Token Plan regions, and Qwen Token Plan regional/individual providers when their API keys are configured. Kimi Coding reads its dedicated usage endpoint first, showing **5-hour rolling and weekly quota windows** without making a model request. Z.AI and Z.AI Coding CN read their quota monitor endpoint first, showing **5-hour and weekly token quota windows** plus the plan tier. If those endpoints fail, they fall back to the shared lightweight probe engine used by the other compatible providers. It shows:
+5. **OpenCode Zen and compatible subscriptions** — Supports OpenCode Zen (`opencode`), Kimi Coding, Z.AI, Z.AI Coding CN, Xiaomi Token Plan regions, and Qwen Token Plan regional/individual providers when their API keys are configured. Kimi Coding reads its dedicated usage endpoint, showing **5-hour rolling and weekly quota windows** without making a model request. Z.AI and Z.AI Coding CN read their quota monitor endpoint, showing **5-hour and weekly token quota windows** plus the plan tier. It shows:
    - Whether a provider's models are **available** or **rate limited**
-   - Which low-cost model was checked
-   - Rolling, weekly, and monthly quota percentages from dedicated endpoints, future/provider headers, or plan tier details
-   - Error details for quota/auth/model failures
+   - Rolling, weekly, and monthly quota percentages from dedicated endpoints or response headers, plus plan tier details
+   - Error details for quota/auth failures
 
 6. **DeepSeek** — Uses the effective `deepseek` credential resolved through pi to read account balance from `GET https://api.deepseek.com/user/balance` without making a paid model request. It shows the total balance, plus granted and topped-up amounts when a nonzero grant is reported, and warns when the account balance is too low for API calls.
 
 7. **Moonshot** — Uses the effective `moonshotai` or `moonshotai-cn` credential resolved through pi to read the Kimi Open Platform balance from `GET /v1/users/me/balance` without making a paid model request. It shows available balance, plus voucher and cash breakdown when useful, and warns when the available balance is too low for inference API calls.
 
-8. **MiniMax** — Supports `minimax` and `minimax-cn`. M Plan/Token Plan API keys read 5-hour rolling and weekly quota windows from the dedicated quota endpoint without a model request, falling back to the shared lightweight probe if needed. `sk-api-` pay-as-you-go keys read account balance from `GET /account/query_balance` without a model probe and show available balance plus cash, voucher, credit, or owed detail when useful.
+8. **MiniMax** — Supports `minimax` and `minimax-cn`. M Plan/Token Plan API keys read 5-hour rolling and weekly quota windows from the dedicated quota endpoint without a model request. `sk-api-` pay-as-you-go keys read account balance from `GET /account/query_balance` without a model request and show available balance plus cash, voucher, credit, or owed detail when useful.
 
 By default, results are displayed as a startup **Usage Limits** report with a help line showing how to enable the persistent widget. Only configured providers are shown; unconfigured ones are omitted. The footer status line stays updated with compact, color-coded usage/reset summaries (`17%/4.9h`, etc.) while labels remain dimmed. When the widget is enabled, results are displayed as a **widget above the editor** with progress bars and color-coded status instead.
 
@@ -126,7 +124,7 @@ No additional setup needed if you already use pi's Anthropic subscription login.
 
 If you haven't set up Anthropic yet, run `/login` in pi and select the Anthropic / Claude Pro/Max provider.
 
-Through pi, `pi-usage` also recognizes `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, and header-based gateway authentication such as `ANTHROPIC_AUTH_TOKEN`. Resolved provider headers and same-origin model headers are preserved, including explicit header removals; gateway credentials are never sent to an official endpoint on another origin. For Claude Pro/Max (OAuth), the proactive check reads Anthropic's free subscription usage endpoint — it makes **no model request** and does not draw from your usage. For plain API keys (no subscription usage endpoint), it falls back to a minimal 1-token availability probe that may incur a tiny normal API cost.
+Through pi, `pi-usage` also recognizes `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, and header-based gateway authentication such as `ANTHROPIC_AUTH_TOKEN`. Resolved provider headers and same-origin model headers are preserved, including explicit header removals; gateway credentials are never sent to an official endpoint on another origin. For Claude Pro/Max (OAuth), the proactive check reads Anthropic's free subscription usage endpoint — it makes **no model request** and does not draw from your usage. For plain API keys there is no subscription usage endpoint, so pi-usage makes no active request at all and updates only from passive rate-limit response headers.
 
 ### GitHub Copilot
 
@@ -134,7 +132,7 @@ No additional setup needed if you already use pi's GitHub Copilot login. `pi-usa
 
 If you haven't set up Copilot yet, run `/login` in pi and select the GitHub Copilot provider.
 
-Pi recognizes `COPILOT_GITHUB_TOKEN`; `GITHUB_COPILOT_TOKEN` is not a supported alias. The proactive Copilot check makes a minimal 1-token request to a low-cost available Copilot model.
+Pi recognizes `COPILOT_GITHUB_TOKEN`; `GITHUB_COPILOT_TOKEN` is not a supported alias. GitHub exposes no quota API to pi-usage, so Copilot status is updated only from passive response headers during normal use — no request is ever made on Copilot's behalf.
 
 ### OpenCode Go
 
@@ -194,9 +192,9 @@ The cookie is sensitive. Prefer environment variables or a `0600` local config f
 
 ### OpenCode Zen and compatible subscription providers
 
-OpenCode Zen (`opencode`) uses the same `OPENCODE_API_KEY` as OpenCode Go. If you store the key in `$PI_CODING_AGENT_DIR/auth.json` under `opencode`, pi-usage uses that first; it can also reuse an `opencode-go` stored key. Go can likewise reuse a Zen key. Shared credentials are re-resolved before a probe, remain bound to the source provider's HTTP origin, and preserve target-model routing headers. A model with an explicit `Authorization`, `x-api-key`, or `api-key` header uses its own authentication instead of borrowing extra credentials. Missing source credentials, origin changes, and model-auth errors fail closed rather than reusing a stale key.
+OpenCode Zen (`opencode`) uses the same `OPENCODE_API_KEY` as OpenCode Go. If you store the key in `$PI_CODING_AGENT_DIR/auth.json` under `opencode`, pi-usage uses that first; it can also reuse an `opencode-go` stored key. Go can likewise reuse a Zen key. Shared credentials remain bound to the source provider's HTTP origin; missing source credentials and origin changes fail closed rather than reusing a stale key. Zen has no read-only quota endpoint, so its display updates only from passive response headers.
 
-Additional OpenAI/Anthropic-compatible subscription probes are enabled only when their keys are configured. Unconfigured providers are simply omitted from both the startup report and the widget (no "not configured" rows):
+Additional OpenAI/Anthropic-compatible subscription providers are tracked only when their keys are configured. Unconfigured providers are simply omitted from both the startup report and the widget (no "not configured" rows):
 
 | Provider | pi provider id | Env var |
 |----------|----------------|---------|
@@ -211,7 +209,7 @@ Additional OpenAI/Anthropic-compatible subscription probes are enabled only when
 | Qwen Token Plan CN | `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_CN_API_KEY` |
 | Qwen Token Plan Individual | `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_API_KEY` |
 
-Kimi Coding first calls `https://api.kimi.com/coding/v1/usages` with Bearer authentication to read quota windows without a model request or usage billing. Z.AI first calls `https://api.z.ai/api/monitor/usage/quota/limit` and Z.AI Coding CN calls `https://open.bigmodel.cn/api/monitor/usage/quota/limit` with the raw API key in `Authorization` (no `Bearer` prefix), reading 5-hour/weekly token quota windows and plan level without a model request. If those endpoints fail, the provider falls back to a minimal 1-token model request, which may consume usage. Other compatible providers, including Qwen Token Plan, use minimal 1-token model requests. Checks are skipped on auto-refresh when recent passive provider/quota signals are available and cached quota windows have not expired; bare successful responses do not defer checks.
+Kimi Coding reads `https://api.kimi.com/coding/v1/usages` with Bearer authentication to show **5-hour rolling and weekly quota windows** without a model request or usage billing. Z.AI reads `https://api.z.ai/api/monitor/usage/quota/limit` and Z.AI Coding CN reads `https://open.bigmodel.cn/api/monitor/usage/quota/limit` with the raw API key in `Authorization` (no `Bearer` prefix), showing 5-hour/weekly token quota windows and plan level without a model request. When a usage endpoint fails, its error is reported — there is no fallback model request. Providers without a dedicated usage endpoint (OpenCode Zen, Xiaomi Token Plan, Qwen Token Plan) make no active requests and update only from passive response headers. Checks are skipped on auto-refresh when recent passive provider/quota signals are available and cached quota windows have not expired; bare successful responses do not defer checks.
 
 ### OpenRouter
 
@@ -253,8 +251,8 @@ The widget/report shows `Moonshot AI` / `Moonshot AI CN` with `balance`, plus `v
 
 No extra setup is needed when pi has MiniMax configured (`minimax` with `MINIMAX_API_KEY`, or `minimax-cn` with `MINIMAX_CN_API_KEY`). pi-usage selects the read-only endpoint from the credential type, without probing both endpoints:
 
-- Regular plan keys (`Authorization: Bearer`): `GET /v1/token_plan/remains` on `https://api.minimax.io` or the China origin (`https://api.minimaxi.com` / `https://api.minimax.cn`). Parses 5-hour rolling and weekly quota windows (including percentage-only payloads), selects the `general` text/coding quota row, and handles active, exhausted, and unlimited windows. If the quota endpoint fails, it falls back to a minimal 1-token Anthropic Messages probe, which may consume usage.
-- Pay-as-you-go `sk-api-` keys: `GET /account/query_balance` with Bearer auth. Read-only accounting shows available balance and reports cash, voucher, credit, or owed detail when applicable; it never falls back to a paid model probe.
+- Regular plan keys (`Authorization: Bearer`): `GET /v1/token_plan/remains` on `https://api.minimax.io` or the China origin (`https://api.minimaxi.com` / `https://api.minimax.cn`). Parses 5-hour rolling and weekly quota windows (including percentage-only payloads), selects the `general` text/coding quota row, and handles active, exhausted, and unlimited windows. If the quota endpoint fails, the error is reported without any model request.
+- Pay-as-you-go `sk-api-` keys: `GET /account/query_balance` with Bearer auth. Read-only accounting shows available balance and reports cash, voucher, credit, or owed detail when applicable; no model request is ever made.
 
 Business errors returned inside HTTP 200 (`base_resp.status_code`) are surfaced as errors. Credentials remain origin-bound and redirects are rejected; custom cross-origin gateways do not receive MiniMax credentials.
 
@@ -331,7 +329,7 @@ Claude footer chunks are the 5-hour then weekly window (no suffix, like Codex). 
 
 pi-usage first calls `https://chatgpt.com/backend-api/wham/usage` with the effective OAuth token pi resolves for legacy `openai-codex` auth. This returns the plan type, available usage windows, reset times, and credits without making a model request. Windows are labeled by their reported duration because some plans expose only a weekly window in the API's primary slot.
 
-If that endpoint fails, pi-usage falls back to the older Codex backend header probe. The fallback response returns rate limit information via HTTP response headers:
+If that endpoint fails, the error is reported; there is no fallback request. When Codex responses expose rate limit information via HTTP response headers, pi-usage parses them:
 
 | Header | Description |
 |--------|-------------|
@@ -344,8 +342,6 @@ If that endpoint fails, pi-usage falls back to the older Codex backend header pr
 | `x-codex-plan-type` | Plan type (plus, etc.) |
 | `x-codex-active-limit` | Active limit tier |
 | `x-codex-credits-*` | Credit balance info |
-
-The fallback makes a **minimal streaming request** (model: `gpt-5.4-mini`, instruction: "ok", input: "hi") to capture these headers. It should only run when the usage endpoint is unavailable.
 
 During normal Codex model use, pi-usage passively reads the same `x-codex-*` headers from pi's `after_provider_response` extension event and updates cached values immediately. `429` responses with `retry-after` are also reflected as rate-limited status. When Codex uses WebSocket transport, response headers are unavailable, so pi-usage performs a lightweight ChatGPT usage-endpoint refresh on dirty 1-minute windows, or after enough clean windows to match the normal auto-refresh interval by default.
 
@@ -360,7 +356,7 @@ For Claude Pro/Max (OAuth), pi-usage calls Anthropic's subscription usage endpoi
 }
 ```
 
-If that endpoint is unavailable, pi-usage falls back to a minimal `max_tokens: 1` probe and reads the unified rate-limit response headers instead. During normal Claude use, these same headers are read passively from pi's `after_provider_response` event, so the display updates live:
+If that endpoint is unavailable, the error is reported and the display falls back to the unified rate-limit response headers, which are read passively from pi's `after_provider_response` event during normal Claude use, so the display updates live:
 
 | Header | Description |
 |--------|-------------|
@@ -371,11 +367,11 @@ If that endpoint is unavailable, pi-usage falls back to a minimal `max_tokens: 1
 | `anthropic-ratelimit-unified-status` | Overall status (`rejected` ⇒ rate limited) |
 | `retry-after` | Retry delay for `429` rate-limit responses |
 
-For plain API-key auth there is no subscription usage endpoint or unified header, so pi-usage only reports availability via a minimal probe (preferring the currently selected `anthropic` model when one is set).
+For plain API-key auth there is no subscription usage endpoint, so pi-usage makes no active request; status updates come only from passive rate-limit response headers when the provider exposes them.
 
 ### GitHub Copilot
 
-GitHub Copilot does not currently expose a stable public quota-percentage API to pi-usage. pi-usage uses the current Copilot token for provider `github-copilot`, account-specific model availability from pi auth when present, and a minimal 1-token probe. When the model you have selected in pi is a `github-copilot` model (and your account allows it), pi-usage probes that model first; otherwise it uses a low-cost available model.
+GitHub Copilot does not currently expose a stable public quota-percentage API to pi-usage, so no active request is made for Copilot. Its status and quota windows are read from passive response headers during normal use.
 
 It parses generic GitHub/Copilot response headers when available:
 
@@ -391,28 +387,18 @@ During normal Copilot model use, successful responses passively mark Copilot as 
 
 OpenCode Go does not currently expose a public usage/balance API. pi-usage scrapes the authenticated dashboard page at `https://opencode.ai/workspace/<workspaceId>/go` and parses the embedded `rollingUsage`, `weeklyUsage`, and `monthlyUsage` quota data when `OPENCODE_GO_WORKSPACE_ID` and `OPENCODE_GO_AUTH_COOKIE` are configured.
 
-If the dashboard scrape is not configured or fails, pi-usage falls back to probing models with minimal requests (`max_tokens: 1`) and checking for:
-- **200 OK** → model is available
-- **429** or quota/limit errors → rate limited
-- **402** or credit/balance errors → credits exhausted
-
-It builds the probe list from OpenCode's documented Go models, then adds any extra `opencode-go` models from pi's installed registry. It probes the preferred cheap model (`qwen3.5-plus`) first, only tries another model when the response clearly says that model is unavailable, and stops on rate-limit, auth/quota, or ambiguous errors.
+If the dashboard scrape is not configured, no active check runs and OpenCode Go status updates only from passive response headers. If it is configured but fails, the fetch/parse error is shown alongside passive data; no model request is made as a fallback.
 
 During normal OpenCode Go model use, successful responses passively mark the current model as available, and `429` responses mark it as rate limited. If future OpenCode Go responses expose quota headers such as `x-opencode-go-rolling-used-percent`, those are parsed and used too. Dashboard scraping remains necessary for rolling/weekly/monthly quota percentages when those headers are absent.
 
-### OpenCode Zen and compatible subscription probes
+### OpenCode Zen and compatible subscription providers
 
-OpenCode Zen and the additional compatible providers share a generic probe engine extracted from the OpenCode Go model-probing logic. The engine:
+OpenCode Zen and the additional compatible providers share the same read-only quota plumbing:
 
 - Resolves effective API keys or header-based authentication through pi's session-owned model registry, including configured providers and provider-managed OAuth refresh.
-- Builds a low-cost model list from pi's installed model registry, with documented models used only as fallbacks. Configured models retain their effective endpoint and API.
-- Resolves authentication for each model probe through pi's `getApiKeyAndHeaders(model)` API, so model-specific headers and routing overrides are preserved even when catalog models have no `headers` field. These headers are not copied to provider-wide quota endpoints.
-- Supports OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages compatible endpoints.
-- Prefers the model you currently have selected in pi when it belongs to the provider being checked, so reported limits match that model; otherwise it starts from the cheapest known model.
 - Tries a dedicated quota endpoint first when configured, without making a model request. Kimi Coding's `/coding/v1/usages` maps its top-level usage to the weekly window and classifies additional windows by duration (up to 1 day: rolling, up to 8 days: weekly, longer: monthly). Z.AI/BigModel's `/api/monitor/usage/quota/limit` maps reset-sorted `TOKENS_LIMIT` entries to rolling (5-hour) and weekly windows and preserves `data.level` as the plan tier.
-- Otherwise, or when the usage endpoint fails, sends a minimal 1-token request, stops on the first working model, and only tries another model when the error clearly says the model is unavailable.
-- Keeps credentials bound to their resolved origin: a custom-provider key is never sent to an official quota endpoint on another origin. Both usage checks and fallback probes reject redirects.
-- Reports both the usage-endpoint and fallback-probe errors when both fail.
+- When a usage endpoint fails, its error is reported — there is no fallback model request. Providers without a dedicated usage endpoint (OpenCode Zen, Xiaomi Token Plan, Qwen Token Plan) never make active requests.
+- Keeps credentials bound to their resolved origin: a custom-provider key is never sent to an official quota endpoint on another origin. Usage checks reject redirects.
 - Parses future/provider quota headers shaped like `x-<provider>-rolling-used-percent`, `x-<provider>-weekly-used-percent`, and `x-<provider>-monthly-reset-after-seconds`.
 
 During normal model use, successful compatible-provider responses passively mark that provider as available, and `429`/quota responses mark it as limited.
@@ -439,20 +425,20 @@ Widget display uses pi-style extension config files:
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | pi agent directory used for `auth.json` and `pi-usage.json` lookup |
 | `ANTHROPIC_OAUTH_TOKEN` | unset | Optional Anthropic OAuth token override for Claude Pro/Max checks |
 | `ANTHROPIC_API_KEY` | unset | Optional Anthropic API key fallback for rate-limit checks |
-| `ANTHROPIC_AUTH_TOKEN` | unset | Bearer authentication for an Anthropic gateway configured in pi; probes remain bound to its resolved origin |
-| `COPILOT_GITHUB_TOKEN` | unset | GitHub Copilot API token resolved through pi for Copilot checks |
-| `OPENCODE_API_KEY` | unset | OpenCode API key used for OpenCode Go and OpenCode Zen model availability probes |
+| `ANTHROPIC_AUTH_TOKEN` | unset | Bearer authentication for an Anthropic gateway configured in pi; requests remain bound to its resolved origin |
+| `COPILOT_GITHUB_TOKEN` | unset | GitHub Copilot API token resolved through pi for Copilot authentication |
+| `OPENCODE_API_KEY` | unset | OpenCode API key used for OpenCode Go and OpenCode Zen shared authentication |
 | `OPENROUTER_API_KEY` | unset | OpenRouter key resolved through pi for read-only accounting checks |
 | `DEEPSEEK_API_KEY` | unset | DeepSeek API key resolved through pi for read-only balance accounting |
-| `KIMI_API_KEY` | unset | Kimi Coding API key for the dedicated usage endpoint and fallback model probing |
-| `ZAI_API_KEY` | unset | Z.AI API key for the dedicated quota endpoint and fallback probing |
-| `ZAI_CODING_CN_API_KEY` | unset | Z.AI Coding CN API key for the dedicated quota endpoint and fallback probing |
+| `KIMI_API_KEY` | unset | Kimi Coding API key for the dedicated usage endpoint |
+| `ZAI_API_KEY` | unset | Z.AI API key for the dedicated quota endpoint |
+| `ZAI_CODING_CN_API_KEY` | unset | Z.AI Coding CN API key for the dedicated quota endpoint |
 | `MOONSHOT_API_KEY` | unset | Moonshot/Kimi Open Platform API key for read-only balance accounting |
 | `MINIMAX_API_KEY` | unset | MiniMax international API key for M Plan/Token Plan quota or pay-as-you-go balance |
 | `MINIMAX_CN_API_KEY` | unset | MiniMax China API key for M Plan/Token Plan quota or pay-as-you-go balance |
-| `XIAOMI_TOKEN_PLAN_AMS_API_KEY` | unset | Xiaomi Token Plan AMS API key for compatible subscription probing |
-| `XIAOMI_TOKEN_PLAN_CN_API_KEY` | unset | Xiaomi Token Plan CN API key for compatible subscription probing |
-| `XIAOMI_TOKEN_PLAN_SGP_API_KEY` | unset | Xiaomi Token Plan SGP API key for compatible subscription probing |
+| `XIAOMI_TOKEN_PLAN_AMS_API_KEY` | unset | Xiaomi Token Plan AMS API key for compatible subscription tracking |
+| `XIAOMI_TOKEN_PLAN_CN_API_KEY` | unset | Xiaomi Token Plan CN API key for compatible subscription tracking |
+| `XIAOMI_TOKEN_PLAN_SGP_API_KEY` | unset | Xiaomi Token Plan SGP API key for compatible subscription tracking |
 | `QWEN_TOKEN_PLAN_API_KEY` | unset | Qwen Token Plan international/individual API key |
 | `QWEN_TOKEN_PLAN_CN_API_KEY` | unset | Qwen Token Plan CN API key |
 | `OPENCODE_GO_WORKSPACE_ID` | unset | Workspace id from the OpenCode Go dashboard URL |

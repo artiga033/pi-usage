@@ -2,9 +2,6 @@ import type {
 	BoundProviderAuth,
 	GoModelStatus,
 	PassiveUsageUpdate,
-	SelectedModel,
-	SubscriptionProbeApi,
-	SubscriptionProbeModel,
 	SubscriptionUsage,
 	SubscriptionQuotaWindow,
 	UsageContext,
@@ -12,7 +9,7 @@ import type {
 } from "./types.ts";
 import { resolveBoundProviderAuth } from "./auth.ts";
 import { clampPercent, errorText } from "./format.ts";
-import { fetchSameOrigin, fetchSameOriginWithTimeout, isSameHttpOrigin, piUsageUserAgent, readErrorDetail, readResponseJson } from "./http.ts";
+import { fetchSameOriginWithTimeout, piUsageUserAgent, readErrorDetail, readResponseJson } from "./http.ts";
 import {
 	mergeRequestHeaders,
 	hasHeaderPrefix,
@@ -22,21 +19,15 @@ import {
 	parseRetryAfterSeconds,
 	retryResetFields,
 } from "./headers.ts";
-import {
-	asProbeApi,
-	isGoModelStatus,
-	modelCostRank,
-	probeProviderUsage,
-	resolveProbeEndpoint,
-	resolveProbeAuth,
-	sortModelsByPreference,
-	type PiModelLike,
-} from "./probe.ts";
+
+export function isGoModelStatus(value: string | undefined): value is GoModelStatus {
+	return value === "available" || value === "rate_limited" || value === "credits_error" || value === "error" || value === "no_key";
+}
 
 // ───────── Types ─────────
 
 export interface SubscriptionUsageApiConfig {
-	/** Dedicated quota endpoint (GET), tried before model probing. */
+	/** Dedicated read-only quota endpoint (GET); no model request is ever made. */
 	url: string;
 	/** Maps the endpoint's payload to generic quota windows; undefined = unusable payload. */
 	parse: (payload: unknown) => UsageApiWindows | undefined;
@@ -52,14 +43,9 @@ export interface SubscriptionProviderConfig {
 	shortLabel: string;
 	authProviderIds?: string[];
 	envKeys?: string[];
-	supportedApis?: SubscriptionProbeApi[];
-	preferredModelIds?: string[];
-	documentedModels?: SubscriptionProbeModel[];
 	quotaHeaderPrefixes?: string[];
 	usageApi?: SubscriptionUsageApiConfig;
 }
-
-const DEFAULT_SUPPORTED_APIS: SubscriptionProbeApi[] = ["openai-completions", "openai-responses", "anthropic-messages"];
 
 // ───────── Auth Helpers ─────────
 
@@ -80,55 +66,6 @@ export async function getSubscriptionApiKey(
 	config: SubscriptionProviderConfig,
 ): Promise<string | undefined> {
 	return (await getSubscriptionAuth(ctx, config))?.apiKey;
-}
-
-// ───────── Model Helpers ─────────
-
-export async function getSubscriptionCheckModels(
-	config: SubscriptionProviderConfig,
-	preferredModel?: SelectedModel,
-	ctx?: Pick<UsageContext, "modelRegistry">,
-	credentialBaseUrl?: string,
-): Promise<SubscriptionProbeModel[]> {
-	const allowedApis = new Set(config.supportedApis ?? DEFAULT_SUPPORTED_APIS);
-	const modelsById = new Map<string, SubscriptionProbeModel>();
-	const addModel = (model: SubscriptionProbeModel): void => {
-		if ((!credentialBaseUrl || isSameHttpOrigin(model.endpoint, credentialBaseUrl)) && !modelsById.has(model.id)) {
-			modelsById.set(model.id, model);
-		}
-	};
-	const providerModels = ctx?.modelRegistry.getProvider(config.provider)?.getModels() ?? [];
-	for (const model of providerModels as readonly PiModelLike[]) {
-		const api = asProbeApi(model.api);
-		if (!api || !allowedApis.has(api)) continue;
-		addModel({
-			id: model.id,
-			api,
-			endpoint: resolveProbeEndpoint(model.baseUrl, api),
-			costRank: modelCostRank(model, 0),
-			headers: model.headers,
-		});
-	}
-
-	// Prefer the currently selected model when it belongs to this provider.
-	const preferredApi = preferredModel?.provider === config.provider ? asProbeApi(preferredModel.api) : undefined;
-	if (preferredModel && preferredApi && allowedApis.has(preferredApi) && !modelsById.has(preferredModel.id)) {
-		addModel({
-			id: preferredModel.id,
-			api: preferredApi,
-			endpoint: resolveProbeEndpoint(preferredModel.baseUrl, preferredApi),
-			costRank: -1,
-		});
-	}
-
-	// Documented models are fallbacks, not overrides of configured model endpoints or APIs.
-	for (const model of config.documentedModels ?? []) addModel(model);
-
-	const preferredId = preferredModel?.provider === config.provider ? preferredModel.id : undefined;
-	return sortModelsByPreference(
-		Array.from(modelsById.values()),
-		preferredId ? [preferredId, ...(config.preferredModelIds ?? [])] : config.preferredModelIds ?? [],
-	);
 }
 
 // ───────── Header Parsing ─────────
@@ -223,8 +160,6 @@ export function parseSubscriptionUsageHeaders(
 			status: inferredStatus,
 			workingModel: available ? responseModel ?? previous?.workingModel : previous?.workingModel,
 			rateLimitedModel: limited ? responseModel ?? previous?.rateLimitedModel : previous?.rateLimitedModel,
-			checkedModels: previous?.checkedModels,
-			totalModels: previous?.totalModels,
 			quotaSource: hasQuotaHeaders ? "response headers" : previous?.quotaSource,
 			plan: previous?.plan,
 			rolling: rolling.window ?? previous?.rolling,
@@ -307,117 +242,25 @@ export async function checkSubscriptionUsageApi(
 	}
 }
 
-// ───────── Model Probing ─────────
-
-function probeHeaders(auth: BoundProviderAuth, model: SubscriptionProbeModel): Record<string, string> {
-	const headers: Record<string, string> = {
-		"Accept": "application/json",
-		"Content-Type": "application/json",
-	};
-
-	if (model.api === "anthropic-messages") {
-		if (auth.apiKey) headers["x-api-key"] = auth.apiKey;
-		headers["anthropic-version"] = "2023-06-01";
-		headers["anthropic-dangerous-direct-browser-access"] = "true";
-	} else if (auth.apiKey) {
-		headers["Authorization"] = `Bearer ${auth.apiKey}`;
-	}
-
-	return mergeRequestHeaders(headers, model.headers, auth.headers);
-}
-
-function probeBody(model: SubscriptionProbeModel): Record<string, unknown> {
-	if (model.api === "anthropic-messages") {
-		return {
-			model: model.id,
-			messages: [{ role: "user", content: "Reply with exactly: ok" }],
-			max_tokens: 1,
-			stream: false,
-		};
-	}
-
-	if (model.api === "openai-responses") {
-		return {
-			model: model.id,
-			input: "Reply with exactly: ok",
-			max_output_tokens: 1,
-			stream: false,
-			store: false,
-		};
-	}
-
-	return {
-		model: model.id,
-		messages: [{ role: "user", content: "Reply with exactly: ok" }],
-		max_tokens: 1,
-		stream: false,
-	};
-}
-
-export function isSubscriptionModelUnavailable(message: string): boolean {
-	return /model.*(disabled|not.*found|unsupported|unavailable|not.*available|does not exist|invalid|not enabled)|unsupported.*model|disabled.*model|not.*authorized.*model/i.test(message);
-}
-
-export function isSubscriptionQuotaMessage(message: string): boolean {
-	if (/error from provider/i.test(message)) return false;
-	return /insufficient.*(credit|balance|fund)|balance.*insufficient|credits? exhausted|quota|usage limit|too many requests|subscription.*(quota|limit)|limit.*exceeded|exceeded.*limit|rate limit/i.test(message);
-}
-
 export async function checkSubscriptionProviderUsage(
-	ctx: Pick<UsageContext, "modelRegistry">,
 	config: SubscriptionProviderConfig,
 	auth: BoundProviderAuth | undefined,
 	signal?: AbortSignal,
-	preferredModel?: SelectedModel,
-): Promise<SubscriptionUsage> {
-	const emptyUsage = (): SubscriptionUsage => ({
+): Promise<SubscriptionUsage | undefined | null> {
+	if (!auth) return undefined;
+	// Without a read-only usage endpoint, passive response headers are the only source.
+	if (!config.usageApi) return null;
+
+	const apiResult = await checkSubscriptionUsageApi(config, auth, signal);
+	if (apiResult.success) return apiResult.usage;
+	return {
 		provider: config.provider,
 		label: config.label,
 		shortLabel: config.shortLabel,
 		available: false,
-		status: "no_key",
-	});
-	if (!auth) return emptyUsage();
-
-	// Dedicated quota endpoint first (no model request, no usage billing).
-	let usageApiError: string | undefined;
-	if (config.usageApi) {
-		const apiResult = await checkSubscriptionUsageApi(config, auth, signal);
-		if (apiResult.success) return apiResult.usage;
-		if (signal?.aborted) {
-			return { ...emptyUsage(), status: "error", source: "usage_api", error: apiResult.error };
-		}
-		usageApiError = apiResult.error;
-	}
-
-	const probeResult = await probeProviderUsage<SubscriptionProbeModel, SubscriptionUsage>({
-		label: config.label,
-		models: await getSubscriptionCheckModels(config, preferredModel, ctx, auth.baseUrl),
-		signal,
-		request: async (model, probeSignal) => {
-			const resolved = await resolveProbeAuth(ctx, config.provider, model, auth);
-			return fetchSameOrigin(resolved.endpoint, resolved.baseUrl, {
-				method: "POST",
-				headers: probeHeaders(resolved, model),
-				body: JSON.stringify(probeBody(model)),
-				signal: probeSignal,
-			});
-		},
-		parseHeaders: (headers, status, modelId) => parseSubscriptionUsageHeaders(config, headers, status, modelId)?.usage,
-		classifyError: (status, message) =>
-			isSubscriptionModelUnavailable(message)
-				? "unavailable"
-				: status === 429 || status === 402 || isSubscriptionQuotaMessage(message)
-					? status === 402 || /credit|balance|quota.*exhausted/i.test(message)
-						? "credits_error"
-						: "rate_limited"
-					: "failed",
-		emptyUsage,
-	});
-	if (usageApiError && probeResult.status === "error") {
-		const mergedError = `${usageApiError}; fallback probe: ${probeResult.errorMessage ?? probeResult.error ?? "failed"}`;
-		probeResult.errorMessage = mergedError;
-		probeResult.error = mergedError;
-	}
-	return probeResult;
+		status: "error",
+		source: "usage_api",
+		error: apiResult.error,
+		errorMessage: apiResult.error,
+	};
 }

@@ -76,15 +76,11 @@ import {
 	usageHasData,
 } from "./src/render.ts";
 import {
-	checkAnthropicUsage,
 	checkAnthropicUsageFromUsageApi,
-	isAnthropicModelUnavailable,
 	parseAnthropicUsageHeaders,
 } from "./src/anthropic.ts";
 import {
 	getCopilotBaseUrl,
-	isCopilotModelUnavailable,
-	isCopilotQuotaMessage,
 	normalizeCopilotDomain,
 	parseCopilotUsageHeaders,
 } from "./src/copilot.ts";
@@ -97,16 +93,12 @@ import {
 	parseOpenCodeGoUsageWindow,
 	reconcileOpenCodeGoRefresh,
 } from "./src/opencode-go.ts";
-import { resolveProbeEndpoint } from "./src/probe.ts";
 import { parseKimiUsagePayload } from "./src/kimi.ts";
 import {
 	checkSubscriptionProviderUsage,
-	getSubscriptionCheckModels,
-	isSubscriptionModelUnavailable,
-	isSubscriptionQuotaMessage,
 	parseSubscriptionUsageHeaders,
 	type SubscriptionProviderConfig,
-} from "./src/subscription-probe.ts";
+} from "./src/subscription-usage.ts";
 import usageExtension from "./index.ts";
 import type {
 	AnthropicUsage,
@@ -249,7 +241,7 @@ describe("usage refresh orchestration", () => {
 			} as any as UsageContext;
 
 			const refresh = commandHandler("", ctx);
-			// Allow the dedicated quota endpoint attempt and fallback probe to settle.
+			// Allow the dedicated quota endpoint attempt to settle.
 			for (let i = 0; i < 50; i += 1) await Promise.resolve();
 
 			const partialWidget = widgets.at(-1)?.join("\n") ?? "";
@@ -873,49 +865,6 @@ describe("resetDuration", () => {
 	});
 });
 
-// ───────── resolveProbeEndpoint ─────────
-
-describe("resolveProbeEndpoint", () => {
-	it("appends Anthropic /v1/messages", () => {
-		assert.equal(
-			resolveProbeEndpoint("https://api.example.com/root", "anthropic-messages"),
-			"https://api.example.com/root/v1/messages",
-		);
-	});
-
-	it("appends OpenAI chat completions without injecting v1 into nested base paths", () => {
-		assert.equal(
-			resolveProbeEndpoint("https://api.z.ai/api/coding/paas/v4", "openai-completions"),
-			"https://api.z.ai/api/coding/paas/v4/chat/completions",
-		);
-	});
-
-	it("appends OpenAI responses endpoint", () => {
-		assert.equal(
-			resolveProbeEndpoint("https://opencode.ai/zen/v1", "openai-responses"),
-			"https://opencode.ai/zen/v1/responses",
-		);
-	});
-
-	it("keeps an endpoint that already has the API suffix", () => {
-		assert.equal(
-			resolveProbeEndpoint("https://api.example.com/messages", "anthropic-messages"),
-			"https://api.example.com/messages",
-		);
-		assert.equal(
-			resolveProbeEndpoint("https://api.example.com/chat/completions", "openai-completions"),
-			"https://api.example.com/chat/completions",
-		);
-	});
-
-	it("normalizes trailing slashes", () => {
-		assert.equal(
-			resolveProbeEndpoint("https://opencode.ai/zen/v1/", "openai-completions"),
-			"https://opencode.ai/zen/v1/chat/completions",
-		);
-	});
-});
-
 // ───────── Credential origin enforcement ─────────
 
 describe("credential origin enforcement", () => {
@@ -991,44 +940,6 @@ describe("credential origin enforcement", () => {
 		assert.equal(await resolveBoundProviderAuth(ctx, "custom"), undefined);
 	});
 
-	it("probes a custom Anthropic proxy without sending its key to official or selected foreign origins", async () => {
-		const requests: Array<{ url: string; init?: RequestInit }> = [];
-		globalThis.fetch = (async (url, init) => {
-			requests.push({ url: String(url), init });
-			return new Response(null, { status: 200 });
-		}) as typeof fetch;
-		const ctx = {
-			modelRegistry: {
-				find: () => undefined,
-				getProvider: () => ({
-					getModels: () => [{
-						id: "foreign-model",
-						api: "anthropic-messages",
-						baseUrl: "https://unrelated.example",
-						cost: {},
-					}],
-				}),
-			},
-		} as unknown as Pick<UsageContext, "modelRegistry">;
-
-		const usage = await checkAnthropicUsage(ctx, {
-			token: "proxy-key",
-			type: "api_key",
-			source: "test",
-			baseUrl: "https://proxy.example/anthropic",
-		}, undefined, {
-			provider: "anthropic",
-			id: "foreign-model",
-			api: "anthropic-messages",
-			baseUrl: "https://unrelated.example",
-		});
-
-		assert.equal(usage.status, "available");
-		assert.equal(requests.length, 1);
-		assert.equal(requests[0].url, "https://proxy.example/anthropic/v1/messages");
-		assert.equal((requests[0].init?.headers as Record<string, string>)["x-api-key"], "proxy-key");
-		assert.equal(requests[0].init?.redirect, "error");
-	});
 });
 
 // ───────── resolveConfigValue ─────────
@@ -1358,17 +1269,6 @@ describe("checkAnthropicUsageFromUsageApi", () => {
 	});
 });
 
-describe("isAnthropicModelUnavailable", () => {
-	it("matches unavailable model messages", () => {
-		assert.equal(isAnthropicModelUnavailable("model claude-x not found"), true);
-		assert.equal(isAnthropicModelUnavailable("unsupported model"), true);
-	});
-
-	it("does not match rate-limit messages", () => {
-		assert.equal(isAnthropicModelUnavailable("rate limit exceeded"), false);
-	});
-});
-
 describe("parseCopilotUsageHeaders", () => {
 	it("parses generic Copilot rate-limit headers", () => {
 		const reset = Math.round(Date.now() / 1000) + 60;
@@ -1451,11 +1351,6 @@ describe("Copilot helpers", () => {
 		assert.equal(getCopilotBaseUrl("token", "company.ghe.com"), "https://copilot-api.company.ghe.com");
 	});
 
-	it("matches unavailable and quota messages", () => {
-		assert.equal(isCopilotModelUnavailable("model gpt-x not found"), true);
-		assert.equal(isCopilotQuotaMessage("premium requests quota exceeded"), true);
-		assert.equal(isCopilotQuotaMessage("model not found"), false);
-	});
 });
 
 describe("parseSubscriptionUsageHeaders", () => {
@@ -1541,12 +1436,10 @@ describe("checkSubscriptionProviderUsage with a usage endpoint", () => {
 		label: "Demo",
 		shortLabel: "Demo",
 		usageApi: { url: "https://api.example/v1/usages", parse: parseKimiUsagePayload },
-		documentedModels: [{ id: "demo-model", api: "openai-completions", endpoint: "https://api.example/v1/chat/completions", costRank: 0 }],
 	};
-	const ctx = { modelRegistry: { find: () => undefined, getProvider: () => undefined } } as unknown as Pick<UsageContext, "modelRegistry">;
 
 	for (const used of [32, 100]) {
-		it(`uses the quota endpoint without a model probe (${used}% used)`, async () => {
+		it(`uses the quota endpoint without a model request (${used}% used)`, async () => {
 			const requests: string[] = [];
 			globalThis.fetch = async (url, init) => {
 				requests.push(String(url));
@@ -1555,7 +1448,8 @@ describe("checkSubscriptionProviderUsage with a usage endpoint", () => {
 				assert.ok(init?.signal);
 				return Response.json({ usage: { limit: "100", used: String(used) } });
 			};
-			const usage = await checkSubscriptionProviderUsage(ctx, config, auth);
+			const usage = await checkSubscriptionProviderUsage(config, auth);
+			assert.ok(usage);
 			assert.deepEqual(requests, [config.usageApi!.url]);
 			assert.equal(usage.source, "usage_api");
 			assert.equal(usage.weekly?.usedPercent, used);
@@ -1564,37 +1458,36 @@ describe("checkSubscriptionProviderUsage with a usage endpoint", () => {
 		});
 	}
 
-	it("renders both errors when the usage API and fallback probe fail", async () => {
+	it("reports the usage API failure without a fallback model request", async () => {
 		const requests: string[] = [];
 		globalThis.fetch = async (url) => {
 			requests.push(String(url));
-			return String(url).endsWith("/usages")
-				? new Response("usage exploded", { status: 500 })
-				: Response.json({ error: { message: "probe exploded" } }, { status: 500 });
+			return new Response("usage exploded", { status: 500 });
 		};
-		const usage = await checkSubscriptionProviderUsage(ctx, config, auth);
+		const usage = await checkSubscriptionProviderUsage(config, auth);
+		assert.ok(usage);
 		assert.equal(usage.status, "error");
-		assert.deepEqual(requests, [config.usageApi!.url, config.documentedModels![0].endpoint]);
-		const expected = "Demo usage API: usage exploded; fallback probe: demo-model: probe exploded";
+		assert.deepEqual(requests, [config.usageApi!.url]);
+		const expected = "Demo usage API: usage exploded";
 		assert.equal(usage.errorMessage, expected);
 		assert.equal(usage.error, expected);
 		assert.ok(buildStartupUsageMessage({ subscriptions: [usage] }, false).includes(expected));
 	});
 
-	it("falls back after an unusable usage payload", async () => {
+	it("reports an unusable usage payload as an error", async () => {
 		const requests: string[] = [];
 		globalThis.fetch = async (url) => {
 			requests.push(String(url));
 			return Response.json({});
 		};
-		const usage = await checkSubscriptionProviderUsage(ctx, config, auth);
-		assert.equal(requests.length, 2);
-		assert.equal(usage.status, "available");
-		assert.equal(usage.workingModel, "demo-model");
-		assert.equal(usage.errorMessage, undefined);
+		const usage = await checkSubscriptionProviderUsage(config, auth);
+		assert.ok(usage);
+		assert.deepEqual(requests, [config.usageApi!.url]);
+		assert.equal(usage.status, "error");
+		assert.match(usage.error ?? "", /no usage windows/);
 	});
 
-	it("does not fall back when the usage request is aborted", async () => {
+	it("stops after the usage request is aborted", async () => {
 		const controller = new AbortController();
 		let requests = 0;
 		globalThis.fetch = async () => {
@@ -1602,94 +1495,35 @@ describe("checkSubscriptionProviderUsage with a usage endpoint", () => {
 			controller.abort();
 			throw new Error("usage request aborted");
 		};
-		const usage = await checkSubscriptionProviderUsage(ctx, config, auth, controller.signal);
+		const usage = await checkSubscriptionProviderUsage(config, auth, controller.signal);
+		assert.ok(usage);
 		assert.equal(requests, 1);
 		assert.equal(usage.source, "usage_api");
 		assert.equal(usage.status, "error");
 	});
 
-	it("never sends a custom-provider key to the official quota endpoint", async () => {
+	it("never sends a custom-provider key to a foreign quota endpoint", async () => {
 		const requests: string[] = [];
 		globalThis.fetch = async (url) => {
 			requests.push(String(url));
 			return new Response(null, { status: 200 });
 		};
-		const usage = await checkSubscriptionProviderUsage(ctx, {
-			...config,
-			documentedModels: [{ ...config.documentedModels![0], endpoint: "https://proxy.example/v1/chat/completions" }],
-		}, { ...auth, baseUrl: "https://proxy.example/v1" });
-		assert.equal(usage.status, "available");
-		assert.deepEqual(requests, ["https://proxy.example/v1/chat/completions"]);
-	});
-});
-
-describe("getSubscriptionCheckModels", () => {
-	const config: SubscriptionProviderConfig = {
-		provider: "opencode",
-		label: "OpenCode Zen",
-		shortLabel: "Zen",
-		supportedApis: ["openai-completions", "anthropic-messages"],
-		preferredModelIds: ["big-pickle"],
-		documentedModels: [
-			{ id: "big-pickle", api: "openai-completions", endpoint: "https://opencode.ai/zen/v1/chat/completions", costRank: 0 },
-			{ id: "claude-haiku-4-5", api: "anthropic-messages", endpoint: "https://opencode.ai/zen/v1/messages", costRank: 3 },
-		],
-	};
-
-	it("prefers the selected model first", async () => {
-		const models = await getSubscriptionCheckModels(config, {
-			provider: "opencode", id: "claude-haiku-4-5", api: "anthropic-messages", baseUrl: "https://opencode.ai/zen/v1",
-		});
-		assert.equal(models[0].id, "claude-haiku-4-5");
+		const usage = await checkSubscriptionProviderUsage(config, { ...auth, baseUrl: "https://proxy.example/v1" });
+		assert.ok(usage);
+		assert.equal(usage.status, "error");
+		assert.match(usage.error ?? "", /Refusing credentialed request/);
+		assert.deepEqual(requests, []);
 	});
 
-	it("injects the selected model when it is not already listed", async () => {
-		const models = await getSubscriptionCheckModels(config, {
-			provider: "opencode", id: "custom-zen-model", api: "openai-completions", baseUrl: "https://opencode.ai/zen/v1",
-		});
-		assert.equal(models[0].id, "custom-zen-model");
-		assert.equal(models[0].endpoint, "https://opencode.ai/zen/v1/chat/completions");
-	});
-
-	it("ignores a selected model from another provider", async () => {
-		const models = await getSubscriptionCheckModels(config, {
-			provider: "anthropic", id: "totally-foreign-model", api: "anthropic-messages", baseUrl: "https://api.anthropic.com",
-		});
-		assert.ok(!models.some((m) => m.id === "totally-foreign-model"));
-		assert.equal(models[0].id, "big-pickle");
-	});
-
-	it("keeps only endpoints on the origin bound to the key", async () => {
-		const ctx = {
-			modelRegistry: {
-				find: () => undefined,
-				getProvider: () => ({
-					getModels: () => [{
-						id: "big-pickle",
-						api: "openai-completions",
-						baseUrl: "https://proxy.example/zen/v1",
-						cost: {},
-					}],
-				}),
-			},
-		} as unknown as Pick<UsageContext, "modelRegistry">;
-		const models = await getSubscriptionCheckModels(config, undefined, ctx, "https://proxy.example/zen");
-
-		assert.deepEqual(models.map((model) => model.endpoint), ["https://proxy.example/zen/v1/chat/completions"]);
-	});
-});
-
-describe("generic subscription helpers", () => {
-	it("matches model unavailable messages", () => {
-		assert.equal(isSubscriptionModelUnavailable("model foo is not enabled"), true);
-		assert.equal(isSubscriptionModelUnavailable("unsupported model"), true);
-		assert.equal(isSubscriptionModelUnavailable("quota exceeded"), false);
-	});
-
-	it("matches quota messages", () => {
-		assert.equal(isSubscriptionQuotaMessage("subscription quota exceeded"), true);
-		assert.equal(isSubscriptionQuotaMessage("too many requests"), true);
-		assert.equal(isSubscriptionQuotaMessage("model not found"), false);
+	it("skips active checks entirely without a usage endpoint", async () => {
+		let requests = 0;
+		globalThis.fetch = async () => {
+			requests++;
+			return new Response(null, { status: 200 });
+		};
+		const usage = await checkSubscriptionProviderUsage({ provider: "demo", label: "Demo", shortLabel: "Demo" }, auth);
+		assert.equal(usage, null);
+		assert.equal(requests, 0);
 	});
 });
 
@@ -2111,7 +1945,7 @@ describe("renderCodexWindows", () => {
 
 	it("renders error state", () => {
 		const result = renderCodexWindows(
-			makeCodexUsage({ source: "probe", error: "API connection failed" }),
+			makeCodexUsage({ source: "usage_api", error: "API connection failed" }),
 			identity,
 			false,
 		);
@@ -2127,7 +1961,7 @@ describe("renderCodexWindows", () => {
 				primaryUsedPercent: 100,
 				secondaryUsedPercent: 50,
 				primaryResetAt: Math.floor(Date.now() / 1000) + 300,
-				source: "probe",
+				source: "usage_api",
 				error: "Rate limited (429)",
 			}),
 			identity,
@@ -2290,7 +2124,6 @@ describe("renderCopilotWindows", () => {
 			workingModel: "gpt-5-mini",
 			premiumRequests: { usedPercent: 40, remainingPercent: 60, resetAfterSeconds: 120 },
 			requests: { usedPercent: 10, remainingPercent: 90, resetAfterSeconds: 60 },
-			availableModels: 12,
 		};
 		const result = renderCopilotWindows(copilot, identity, false).join("\n");
 		assert.match(result, /GitHub Copilot/);
@@ -2298,7 +2131,6 @@ describe("renderCopilotWindows", () => {
 		assert.match(result, /requests/);
 		assert.match(result, /40%/);
 		assert.match(result, /gpt-5-mini/);
-		assert.match(result, /12 account models/);
 	});
 
 	it("renders retry-only rate limit", () => {
@@ -2359,15 +2191,12 @@ describe("renderGoWindows", () => {
 			status: "rate_limited",
 			rateLimitedModel: "qwen3.5-plus",
 			errorMessage: "Rate limit exceeded",
-			checkedModels: 3,
-			totalModels: 10,
 		});
 		const result = renderGoWindows(go, identity, false);
 		const joined = result.join("\n");
 		assert.match(joined, /rate limited/);
 		assert.match(joined, /qwen3\.5-plus/);
 		assert.match(joined, /Rate limit exceeded/);
-		assert.match(joined, /3\/10/);
 	});
 
 	it("renders quotaError line", () => {
@@ -2398,15 +2227,12 @@ describe("renderSubscriptionWindows", () => {
 			status: "available",
 			workingModel: "big-pickle",
 			rolling: { usedPercent: 35, remainingPercent: 65, resetAfterSeconds: 3600 },
-			checkedModels: 1,
-			totalModels: 4,
 		};
 		const result = renderSubscriptionWindows(subscription, identity, false).join("\n");
 		assert.match(result, /OpenCode Zen/);
 		assert.match(result, /rolling/);
 		assert.match(result, /35%/);
 		assert.match(result, /big-pickle/);
-		assert.match(result, /1\/4/);
 	});
 
 	it("renders retry-only generic subscription rate limit", () => {

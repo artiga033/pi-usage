@@ -20,9 +20,9 @@ const authLookups: string[] = [];
 const widgets: string[][] = [];
 
 globalThis.fetch = async (url) => {
-	if (String(url) === "https://api.z.ai/v1/chat/completions") {
+	if (String(url) === "https://api.z.ai/api/monitor/usage/quota/limit") {
 		zaiRequests++;
-		return new Response(null, { status: 200 });
+		return Response.json({ data: { limits: [{ type: "TOKENS_LIMIT", unit: 6, number: 1, percentage: 10 }] } });
 	}
 	assert.equal(String(url), "https://api.kimi.com/coding/v1/usages");
 	requests++;
@@ -102,7 +102,7 @@ try {
 	assert.match(widgetText(), /stale/);
 	assert.doesNotMatch(widgetText(), /refreshing/);
 	assert.equal(requests, proactive ? 1 : 0, "expired windows respect proactive mode");
-	assert.equal(zaiRequests, 0, "Kimi expiry must not probe unrelated configured providers");
+	assert.equal(zaiRequests, 0, "Kimi expiry must not check unrelated configured providers");
 	assert.deepEqual(authLookups, proactive ? ["kimi-coding"] : [], "only expired providers resolve auth");
 
 	// Another provider expires during Kimi's debounce interval. Its check must

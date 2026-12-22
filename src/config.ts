@@ -13,7 +13,6 @@ export const USAGE_CONFIG_FILE = "pi-usage.json";
 export const USAGE_WIDGET_HELP = `Widget disabled. Enable: add {"showWidget": true} to ${USAGE_CONFIG_FILE} or run with --${USAGE_WIDGET_FLAG}.`;
 export const CHECK_TIMEOUT_MS = 15_000;
 export const MAX_BODY_BYTES = 512_000;
-export const CODEX_PROBE_MODEL = "gpt-5.4-mini";
 export const OPENAI_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 export const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 export const KIMI_CODING_USAGE_URL = "https://api.kimi.com/coding/v1/usages";
@@ -22,9 +21,7 @@ export const OPENCODE_GO_DASHBOARD_URL_PREFIX = "https://opencode.ai/workspace";
 export const OPENAI_CODEX_PROVIDER = "openai-codex";
 export const OPENCODE_GO_PROVIDER = "opencode-go";
 export const ANTHROPIC_PROVIDER = "anthropic";
-export const ANTHROPIC_PROBE_MODEL = "claude-haiku-4-5";
 export const GITHUB_COPILOT_PROVIDER = "github-copilot";
-export const GITHUB_COPILOT_PROBE_MODEL = "gpt-5.4-nano";
 export const AUTO_REFRESH_MINUTES = parseEnvInt("PI_USAGE_REFRESH_MIN", 30);
 export const UI_REFRESH_SECONDS = parseEnvInt("PI_USAGE_UI_REFRESH_SEC", 60);
 /** Minimum interval between proactive refreshes triggered by expired quota windows. */
