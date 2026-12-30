@@ -69,7 +69,7 @@ When pi starts up, **pi-usage** automatically:
 
 8. **MiniMax** — Supports `minimax` and `minimax-cn`. M Plan/Token Plan API keys read 5-hour rolling and weekly quota windows from the dedicated quota endpoint without a model request. `sk-api-` pay-as-you-go keys read account balance from `GET /account/query_balance` without a model request and show available balance plus cash, voucher, credit, or owed detail when useful.
 
-By default, results are displayed as a startup **Usage Limits** report with a help line showing how to enable the persistent widget. Only configured providers are shown; unconfigured ones are omitted. The footer status line stays updated with compact, color-coded usage/reset summaries (`17%/4.9h`, etc.) while labels remain dimmed. When the widget is enabled, results are displayed as a **widget above the editor** with progress bars and color-coded status instead.
+By default, results are displayed as a startup **Usage Limits** report. Only configured providers are shown; unconfigured ones are omitted. The footer status line stays updated with compact, color-coded usage/reset summaries (`17%/4.9h`, `15%p(45/300)/1h`, etc.) while labels remain dimmed. When the widget is enabled, results are displayed as a **widget above the editor** with progress bars and color-coded status instead.
 
 ## Installation
 
@@ -254,37 +254,66 @@ Type `/usage` in pi to refresh the display on demand. Manual refresh still perfo
 ## Example Display
 
 ```
-⚡ Usage Limits
+⚡ Usage Limits (used %)
 ────────────────────────────────────────
 Codex (plus) [premium]
-  5hr   ██████████░░░░░░░░░░ 49% resets in 5m
-  week  ████████████░░░░░░░░ 62% resets in 3.8d
+  5hr      ██████████░░░░░░░░░░  49%            resets in 5m
+  week     ████████████░░░░░░░░  62%            resets in 3.8d
 ────────────────────────────────────────
 ✓ Anthropic (Claude Pro/Max) — available
-  5hr   ███████░░░░░░░░░░░░░ 36% resets in 2h
-  week  █░░░░░░░░░░░░░░░░░░░  3% resets in 6.1d
+  5hr      ███████░░░░░░░░░░░░░  36%            resets in 2h
+  week     █░░░░░░░░░░░░░░░░░░░   3%            resets in 6.1d
 ────────────────────────────────────────
 ✓ GitHub Copilot — available
-  requests ██░░░░░░░░░░░░░░░░░░ 10% used / 90% left resets in 1h
+  premium  ███░░░░░░░░░░░░░░░░░  15% (45/300)   resets in 1h
+  requests ██░░░░░░░░░░░░░░░░░░  10% (100/1000) resets in 1h
   working: gpt-5-mini
 ────────────────────────────────────────
 ✓ OpenCode Go — available
-  rolling ████░░░░░░░░░░░░░░░░ 20% used / 80% left resets in 3.2h
-  week    ████████░░░░░░░░░░░░ 40% used / 60% left resets in 4.8d
-  month   ████████████░░░░░░░░ 60% used / 40% left resets in 12.4d
+  rolling  ████░░░░░░░░░░░░░░░░  20%            resets in 3.2h
+  week     ████████░░░░░░░░░░░░  40%            resets in 4.8d
+  month    ████████████░░░░░░░░  60%            resets in 12.4d
   working: glm-5.1
 ────────────────────────────────────────
 ✓ OpenCode Zen — available
   working: big-pickle
 ```
 
-Footer status is compact, for example:
+Every percentage in the report and widget is **used percent**, stated once in the header. Window columns (label, progress bar, right-aligned percentage, optional exact counters, reset) are measured from the rendered rows at display time and rounded up to a 2-column grid, so every provider section lines up without hardcoded widths. Exact counters are shown in parentheses when the provider reports them (`(45/300)`); providers that only expose percentages omit the column content. Unlimited windows keep their row and show `unlimited` instead of a progress bar and percentage. Stale windows show `--` and `stale` instead of a percentage and reset.
 
-```
-⚡ Codex:17%/4.9h,42%/3.8d │ Claude:36%/2h,3%/6.1d │ Copilot:10%r/1h │ Go:20%r/3.2h,40%w/4.8d,60%m/12.4d │ Zen:✓
+Footer status shows the currently selected provider, for example:
+
+```text
+github-copilot:15%p(45/300)/1h
+opencode-go:20%r/3.2h
+anthropic:36%/2h
+deepseek:¥40.41
 ```
 
-Claude footer chunks are the 5-hour then weekly window (no suffix, like Codex). Copilot footer suffixes are `p` (premium requests) and `r` (generic requests). OpenCode Go and compatible-provider footer suffixes are `r` (rolling), `w` (week), and `m` (month). Widget progress bars and percentages turn **yellow** (>70%) or **red** (>90%). Footer chunks use: dim (`0–50%`), accent (`51–80%`), warning (`81–99%`), error (`100%`).
+Claude footer chunks are the 5-hour then weekly window (no suffix, like Codex). Copilot footer suffixes are `p` (premium requests) and `r` (generic requests). OpenCode Go and compatible-provider footer suffixes are `r` (rolling), `w` (week), and `m` (month). Exact counters are appended in parentheses when available, and unlimited windows render as `unlimited`. Widget progress bars and percentages turn **yellow** (>70%) or **red** (>90%). Footer chunks use: dim (`0–50%`), accent (`51–80%`), warning (`81–99%`), error (`100%`).
+
+### Footer status format
+
+The footer status is designed to be machine-parseable: strip ANSI escapes and parse the plain text with this grammar.
+
+```text
+status      = provider ":" payload
+payload     = [ "ran out, " ] ( quota | balance | "error" )
+quota       = token ( "," token )*
+token       = window | "⏳" [ "/" duration ] | "✓" | "✗" | "⚠"
+window      = "unlimited" | percent [ suffix ] [ "(" detail ")" ] [ "/" reset ]
+percent     = digits "%" | "--"
+suffix      = "p" | "r" | "w" | "m"
+detail      = digits "/" digits
+reset       = duration | "now"
+```
+
+- `provider` is the pi provider id (e.g. `openai-codex`, `github-copilot`, `opencode-go`).
+- Tokens are separated by `,` with no spaces.
+- `"ran out, "` marks a rate-limited or credits-exhausted provider.
+- Exact counters appear only inside parentheses, so `/` inside `(45/300)` never conflicts with the `/reset` separator.
+- Balances use a currency-prefixed amount (`$42.10`, `¥40.41`, `<$0.01`, `-$1.00`).
+- Colors are applied per token, so a parser can recover the plain grammar by stripping ANSI escapes and can recolor individual fields.
 
 ## How It Works
 

@@ -15,7 +15,6 @@ import type {
 	UsageSnapshot,
 	XiaomiUsage,
 } from "./types.ts";
-import { USAGE_WIDGET_HELP } from "./config.ts";
 import {
 	clampPercent,
 	formatDuration,
@@ -75,36 +74,85 @@ function resetPhrase(resetAt?: number, resetAfterSeconds?: number): string {
 	return duration === "now" ? " resets now" : ` resets in ${duration}`;
 }
 
+const COLUMN_ALIGNMENT = 2;
+
 interface UsageWindowLine {
 	label: string;
 	usedPercent?: number;
-	remainingPercent?: number;
+	used?: number;
+	limit?: number;
+	remaining?: number;
+	unlimited?: boolean;
 	resetAt?: number;
 	resetAfterSeconds?: number;
 }
 
-/** One "  label ████░░ 42%[ used][ / 58% left][ resets in 2h]" line per window with data. */
+/** Column widths measured from the rendered windows and rounded to the alignment grid. */
+export interface WindowLayout {
+	labelWidth: number;
+	percentWidth: number;
+	detailWidth: number;
+}
+
+/** Exact counter detail such as "45/300". */
+function windowDetail(window: { used?: number; limit?: number; remaining?: number }): string {
+	if (window.limit === undefined || !Number.isFinite(window.limit) || window.limit <= 0) return "";
+	const used = window.used ?? (window.remaining !== undefined ? window.limit - window.remaining : undefined);
+	if (used === undefined || !Number.isFinite(used)) return "";
+	return `${Math.round(Math.max(0, used))}/${Math.round(window.limit)}`;
+}
+
+function alignWidth(length: number): number {
+	return Math.ceil(length / COLUMN_ALIGNMENT) * COLUMN_ALIGNMENT;
+}
+
+/** Measure every rendered field so all sections share the same columns. */
+function windowLayout(windows: UsageWindowLine[]): WindowLayout {
+	let labelWidth = 0;
+	let percentWidth = 0;
+	let detailWidth = 0;
+	for (const window of windows) {
+		labelWidth = Math.max(labelWidth, window.label.length);
+		if (window.unlimited || window.usedPercent === undefined) continue;
+		percentWidth = Math.max(percentWidth, `${window.usedPercent.toFixed(0)}%`.length);
+		const detail = windowDetail(window);
+		if (detail) detailWidth = Math.max(detailWidth, detail.length + 2);
+	}
+	return {
+		labelWidth: alignWidth(Math.max(labelWidth, 1)),
+		percentWidth: alignWidth(Math.max(percentWidth, 2)),
+		detailWidth: detailWidth > 0 ? alignWidth(detailWidth) : 0,
+	};
+}
+
+/** One "  label ████░░ 42% (45/300) resets in 2h" line per window with data. */
 function windowLines(
 	windows: UsageWindowLine[],
-	pad: number,
 	fmt: Fmt,
 	useColor: boolean,
-	percentSuffix = "",
+	layout: WindowLayout = windowLayout(windows),
 ): string[] {
 	const lines: string[] = [];
 	for (const window of windows) {
+		const label = window.label.padEnd(layout.labelWidth);
+		if (window.unlimited) {
+			const text = useColor ? fmt("success", "unlimited") : "unlimited";
+			lines.push(`  ${label} ${text}`.trimEnd());
+			continue;
+		}
 		if (window.usedPercent === undefined) continue;
 		const expired = quotaWindowIsExpired(window);
-		const percent = expired ? `--${percentSuffix}` : `${window.usedPercent.toFixed(0)}%${percentSuffix}`;
-		const remaining = !expired && window.remainingPercent !== undefined ? ` / ${window.remainingPercent.toFixed(0)}% left` : "";
+		const percent = (expired ? "--" : `${window.usedPercent.toFixed(0)}%`).padStart(layout.percentWidth);
+		const detail = expired ? "" : windowDetail(window);
+		const detailText = detail ? `(${detail})` : "";
+		const detailField = layout.detailWidth > 0 ? ` ${detailText.padEnd(layout.detailWidth)}` : "";
 		const reset = expired ? " stale" : resetPhrase(window.resetAt, window.resetAfterSeconds);
 		const bar = progressBar(expired ? 0 : window.usedPercent);
-		if (useColor) {
-			const color = expired ? "dim" : usageColor(window.usedPercent);
-			lines.push(`  ${window.label.padEnd(pad)} ${fmt(color, bar)} ${fmt(color, percent)}${fmt("dim", remaining + reset)}`);
-		} else {
-			lines.push(`  ${window.label.padEnd(pad)} ${bar} ${percent}${remaining}${reset}`);
-		}
+		const color = expired ? "dim" : usageColor(window.usedPercent);
+		const line = useColor
+			? `  ${label} ${fmt(color, bar)} ${fmt(color, percent)}${fmt("dim", detailField + reset)}`
+			: `  ${label} ${bar} ${percent}${detailField}${reset}`;
+		lines.push(line.trimEnd());
 	}
 	return lines;
 }
@@ -151,7 +199,19 @@ export function codexWindowLabel(windowMinutes: number, fallback: "5hr" | "week"
 	return `${windowMinutes}m`;
 }
 
-export function renderCodexWindows(codex: CodexUsage, fmt: Fmt, useColor: boolean): string[] {
+function codexWindows(codex: CodexUsage): UsageWindowLine[] {
+	if (codex.error && !codex.rateLimited) return [];
+	const primaryLabel = codexWindowLabel(codex.primaryWindowMinutes, "5hr");
+	const secondaryLabel = codexWindowLabel(codex.secondaryWindowMinutes, "week");
+	const rows: UsageWindowLine[] = [
+		{ label: primaryLabel, usedPercent: codex.primaryUsedPercent, resetAt: codex.primaryResetAt, resetAfterSeconds: codex.primaryResetAfterSeconds },
+		{ label: secondaryLabel, usedPercent: codex.secondaryUsedPercent, resetAt: codex.secondaryResetAt, resetAfterSeconds: codex.secondaryResetAfterSeconds },
+		{ label: "review", usedPercent: codex.codeReviewUsedPercent, resetAt: codex.codeReviewResetAt, resetAfterSeconds: codex.codeReviewResetAfterSeconds },
+	];
+	return rows.filter((row) => row.usedPercent !== undefined);
+}
+
+export function renderCodexWindows(codex: CodexUsage, fmt: Fmt, useColor: boolean, layout?: WindowLayout): string[] {
 	if (codex.error && !codex.rateLimited) {
 		return sectionLines(fmt, "✗ Codex", "error", `— ${sanitizeDisplayText(codex.error, 120)}`);
 	}
@@ -163,16 +223,11 @@ export function renderCodexWindows(codex: CodexUsage, fmt: Fmt, useColor: boolea
 	const rateLimitLabel = codex.rateLimited ? " [rate_limited]" : "";
 	const primaryLabel = codexWindowLabel(codex.primaryWindowMinutes, "5hr");
 	const secondaryLabel = codexWindowLabel(codex.secondaryWindowMinutes, "week");
-	const windows: UsageWindowLine[] = [
-		{ label: primaryLabel, usedPercent: codex.primaryUsedPercent, resetAt: codex.primaryResetAt, resetAfterSeconds: codex.primaryResetAfterSeconds },
-		{ label: secondaryLabel, usedPercent: codex.secondaryUsedPercent, resetAt: codex.secondaryResetAt, resetAfterSeconds: codex.secondaryResetAfterSeconds },
-		{ label: "review", usedPercent: codex.codeReviewUsedPercent, resetAt: codex.codeReviewResetAt, resetAfterSeconds: codex.codeReviewResetAfterSeconds },
-	];
 
 	const lines = [
 		fmt("dim", DIVIDER),
 		`${fmt("accent", "Codex")}${fmt("dim", planLabel + limitLabel + rateLimitLabel)}`,
-		...windowLines(windows, 6, fmt, useColor),
+		...windowLines(codexWindows(codex), fmt, useColor, layout),
 	];
 
 	const retryDuration = resetDuration(codex.primaryResetAt, codex.primaryResetAfterSeconds);
@@ -191,7 +246,18 @@ export function renderCodexWindows(codex: CodexUsage, fmt: Fmt, useColor: boolea
 
 // ───────── Rendering: Anthropic Windows ─────────
 
-export function renderAnthropicWindows(anthropic: AnthropicUsage, fmt: Fmt, useColor: boolean): string[] {
+function anthropicWindows(anthropic: AnthropicUsage): UsageWindowLine[] {
+	const rows: UsageWindowLine[] = [];
+	if (anthropic.fiveHour) {
+		rows.push({ label: "5hr", usedPercent: anthropic.fiveHour.utilizationPercent, resetAt: anthropic.fiveHour.resetAt, resetAfterSeconds: anthropic.fiveHour.resetAfterSeconds });
+	}
+	if (anthropic.weekly) {
+		rows.push({ label: "week", usedPercent: anthropic.weekly.utilizationPercent, resetAt: anthropic.weekly.resetAt, resetAfterSeconds: anthropic.weekly.resetAfterSeconds });
+	}
+	return rows;
+}
+
+export function renderAnthropicWindows(anthropic: AnthropicUsage, fmt: Fmt, useColor: boolean, layout?: WindowLayout): string[] {
 	const authLabel = anthropic.authType === "oauth"
 		? "Claude Pro/Max"
 		: anthropic.authType === "api_key"
@@ -205,21 +271,22 @@ export function renderAnthropicWindows(anthropic: AnthropicUsage, fmt: Fmt, useC
 			STATUS_COLOR[anthropic.status],
 			`(${authLabel}) — ${ANTHROPIC_STATUS_TEXT[anthropic.status]}`,
 		),
-		...windowLines([
-			{ label: "5hr", usedPercent: anthropic.fiveHour?.utilizationPercent, resetAt: anthropic.fiveHour?.resetAt, resetAfterSeconds: anthropic.fiveHour?.resetAfterSeconds },
-			{ label: "week", usedPercent: anthropic.weekly?.utilizationPercent, resetAt: anthropic.weekly?.resetAt, resetAfterSeconds: anthropic.weekly?.resetAfterSeconds },
-		], 6, fmt, useColor),
+		...windowLines(anthropicWindows(anthropic), fmt, useColor, layout),
 		...detailLines(anthropic, Boolean(anthropic.fiveHour || anthropic.weekly), fmt),
 	];
 }
 
 // ───────── Rendering: GitHub Copilot Windows ─────────
 
-export function renderCopilotWindows(copilot: CopilotUsage, fmt: Fmt, useColor: boolean): string[] {
-	const windows: UsageWindowLine[] = [
-		{ label: "premium", ...copilot.premiumRequests },
-		{ label: "requests", ...copilot.requests },
-	];
+function copilotWindows(copilot: CopilotUsage): UsageWindowLine[] {
+	const rows: UsageWindowLine[] = [];
+	if (copilot.premiumRequests) rows.push({ label: "premium", ...copilot.premiumRequests });
+	if (copilot.requests) rows.push({ label: "requests", ...copilot.requests });
+	return rows;
+}
+
+export function renderCopilotWindows(copilot: CopilotUsage, fmt: Fmt, useColor: boolean, layout?: WindowLayout): string[] {
+	const windows = copilotWindows(copilot);
 
 	return [
 		...sectionLines(
@@ -228,19 +295,23 @@ export function renderCopilotWindows(copilot: CopilotUsage, fmt: Fmt, useColor: 
 			STATUS_COLOR[copilot.status],
 			`— ${COPILOT_STATUS_TEXT[copilot.status]}`,
 		),
-		...windowLines(windows, 8, fmt, useColor, " used"),
+		...windowLines(windows, fmt, useColor, layout),
 		...detailLines(copilot, windows.some((window) => window.usedPercent !== undefined), fmt),
 	];
 }
 
 // ───────── Rendering: Generic Subscription Providers ─────────
 
-export function renderSubscriptionWindows(subscription: SubscriptionUsage, fmt: Fmt, useColor: boolean): string[] {
-	const windows: UsageWindowLine[] = [
-		{ label: "rolling", ...subscription.rolling },
-		{ label: "week", ...subscription.weekly },
-		{ label: "month", ...subscription.monthly },
-	];
+function subscriptionWindows(subscription: SubscriptionUsage): UsageWindowLine[] {
+	const rows: UsageWindowLine[] = [];
+	if (subscription.rolling) rows.push({ label: "rolling", ...subscription.rolling });
+	if (subscription.weekly) rows.push({ label: "week", ...subscription.weekly });
+	if (subscription.monthly) rows.push({ label: "month", ...subscription.monthly });
+	return rows;
+}
+
+export function renderSubscriptionWindows(subscription: SubscriptionUsage, fmt: Fmt, useColor: boolean, layout?: WindowLayout): string[] {
+	const windows = subscriptionWindows(subscription);
 	const plan = subscription.plan ? sanitizeDisplayText(subscription.plan, 32) : "";
 
 	return [
@@ -250,15 +321,15 @@ export function renderSubscriptionWindows(subscription: SubscriptionUsage, fmt: 
 			STATUS_COLOR[subscription.status],
 			`— ${GO_STATUS_TEXT[subscription.status]}${plan ? ` · ${plan}` : ""}`,
 		),
-		...windowLines(windows, 7, fmt, useColor, " used"),
+		...windowLines(windows, fmt, useColor, layout),
 		...detailLines(subscription, windows.some((window) => window.usedPercent !== undefined), fmt),
 	];
 }
 
 // ───────── Rendering: Go Windows ─────────
 
-export function renderGoWindows(go: OpenCodeGoUsage, fmt: Fmt, useColor: boolean): string[] {
-	return renderSubscriptionWindows(go, fmt, useColor);
+export function renderGoWindows(go: OpenCodeGoUsage, fmt: Fmt, useColor: boolean, layout?: WindowLayout): string[] {
+	return renderSubscriptionWindows(go, fmt, useColor, layout);
 }
 
 // ───────── OpenRouter Accounting ─────────
@@ -386,8 +457,8 @@ export function moonshotFooter(usage: MoonshotUsage, fmt: Fmt): string {
 
 // ───────── MiniMax Quota and Accounting ─────────
 
-export function renderMinimax(usage: MinimaxUsage, fmt: Fmt, useColor: boolean): string[] {
-	if (usage.kind === "token-plan") return renderSubscriptionWindows(usage, fmt, useColor);
+export function renderMinimax(usage: MinimaxUsage, fmt: Fmt, useColor: boolean, layout?: WindowLayout): string[] {
+	if (usage.kind === "token-plan") return renderSubscriptionWindows(usage, fmt, useColor, layout);
 	const unavailable = usage.available === false;
 	const lines = sectionLines(fmt, usage.label, unavailable ? "warning" : "accent", unavailable ? "— balance too low" : "");
 	if (usage.availableBalance !== undefined) {
@@ -452,34 +523,45 @@ interface UsageReportOptions {
 	fmt: Fmt;
 	bold: (text: string) => string;
 	useColor: boolean;
-	helpLine?: string;
+}
+
+/** Collect every rendered window row so one measured layout fits all sections. */
+function reportWindowLayout(snapshot: UsageSnapshot): WindowLayout {
+	const windows: UsageWindowLine[] = [];
+	if (snapshot.codex) windows.push(...codexWindows(snapshot.codex));
+	if (snapshot.anthropic) windows.push(...anthropicWindows(snapshot.anthropic));
+	if (snapshot.copilot) windows.push(...copilotWindows(snapshot.copilot));
+	if (snapshot.go) windows.push(...subscriptionWindows(snapshot.go));
+	for (const usage of snapshot.minimax ?? []) {
+		if (usage.kind === "token-plan" && usageHasData(usage)) windows.push(...subscriptionWindows(usage));
+	}
+	for (const subscription of snapshot.subscriptions) {
+		if (usageHasData(subscription)) windows.push(...subscriptionWindows(subscription));
+	}
+	return windowLayout(windows);
 }
 
 function buildUsageReportLines(snapshot: UsageSnapshot, opts: UsageReportOptions): string[] {
-	const { fmt, bold, useColor, helpLine } = opts;
+	const { fmt, bold, useColor } = opts;
 	const lines: string[] = [];
+	const layout = reportWindowLayout(snapshot);
 
-	lines.push(bold(fmt("accent", "⚡ Usage Limits")));
+	lines.push(bold(fmt("accent", "⚡ Usage Limits (used %)")));
 
-	if (snapshot.codex) lines.push(...renderCodexWindows(snapshot.codex, fmt, useColor));
-	if (snapshot.anthropic) lines.push(...renderAnthropicWindows(snapshot.anthropic, fmt, useColor));
-	if (snapshot.copilot) lines.push(...renderCopilotWindows(snapshot.copilot, fmt, useColor));
-	if (snapshot.go) lines.push(...renderGoWindows(snapshot.go, fmt, useColor));
+	if (snapshot.codex) lines.push(...renderCodexWindows(snapshot.codex, fmt, useColor, layout));
+	if (snapshot.anthropic) lines.push(...renderAnthropicWindows(snapshot.anthropic, fmt, useColor, layout));
+	if (snapshot.copilot) lines.push(...renderCopilotWindows(snapshot.copilot, fmt, useColor, layout));
+	if (snapshot.go) lines.push(...renderGoWindows(snapshot.go, fmt, useColor, layout));
 	if (snapshot.openrouter) lines.push(...renderOpenRouter(snapshot.openrouter, fmt));
 	if (snapshot.deepseek) lines.push(...renderDeepSeek(snapshot.deepseek, fmt));
 	for (const usage of snapshot.moonshots ?? []) lines.push(...renderMoonshot(usage, fmt));
 	for (const usage of snapshot.minimax ?? []) {
 		if (usage.kind === "token-plan" && !usageHasData(usage)) continue;
-		lines.push(...renderMinimax(usage, fmt, useColor));
+		lines.push(...renderMinimax(usage, fmt, useColor, layout));
 	}
 	if (snapshot.xiaomi) lines.push(...renderXiaomi(snapshot.xiaomi, fmt));
 	for (const subscription of snapshot.subscriptions) {
-		if (usageHasData(subscription)) lines.push(...renderSubscriptionWindows(subscription, fmt, useColor));
-	}
-
-	if (helpLine) {
-		lines.push(fmt("dim", DIVIDER));
-		lines.push(helpLine);
+		if (usageHasData(subscription)) lines.push(...renderSubscriptionWindows(subscription, fmt, useColor, layout));
 	}
 
 	return lines;
@@ -502,12 +584,11 @@ export function buildUsageWidget(snapshot: UsageSnapshot, theme: Theme, loading:
 
 // ───────── Startup Message ─────────
 
-export function buildStartupUsageMessage(snapshot: UsageSnapshot, includeHelp: boolean): string {
+export function buildStartupUsageMessage(snapshot: UsageSnapshot): string {
 	const lines = buildUsageReportLines(snapshot, {
 		fmt: (_color, text) => text,
 		bold: (text) => text,
 		useColor: false,
-		helpLine: includeHelp ? USAGE_WIDGET_HELP : undefined,
 	});
 
 	return lines.join("\n");
@@ -525,16 +606,22 @@ export function footerUsageColor(usedPercent: number): "dim" | "accent" | "warni
 
 interface FooterWindow {
 	usedPercent?: number;
+	used?: number;
+	limit?: number;
+	remaining?: number;
+	unlimited?: boolean;
 	resetAt?: number;
 	resetAfterSeconds?: number;
 	suffix?: string;
 }
 
-/** Compact "42%w/2h" summary for one usage window. */
+/** Compact "42%w/2h" or "15%p(45/300)/1h" summary for one usage window. */
 function footerWindowSummary(window: FooterWindow & { usedPercent: number }, theme: Theme): string {
+	if (window.unlimited) return theme.fg("success", "unlimited");
 	if (quotaWindowIsExpired(window)) return theme.fg("dim", `--${window.suffix ?? ""}`);
 	const reset = resetDuration(window.resetAt, window.resetAfterSeconds);
-	const used = `${Math.round(clampPercent(window.usedPercent))}%${window.suffix ?? ""}`;
+	const detail = windowDetail(window);
+	const used = `${Math.round(clampPercent(window.usedPercent))}%${window.suffix ?? ""}${detail ? `(${detail})` : ""}`;
 	return theme.fg(footerUsageColor(window.usedPercent), reset ? `${used}/${reset}` : used);
 }
 

@@ -234,6 +234,7 @@ function parseCopilotQuotaSnapshot(value: unknown, resetAt: number): CopilotRate
 		...(used !== undefined ? { used } : {}),
 		usedPercent,
 		remainingPercent,
+		...(snapshot.unlimited === true ? { unlimited: true } : {}),
 		...(resetAt > 0 ? { resetAt, resetAfterSeconds: resetAfterFromAt(resetAt) } : {}),
 		resource: "premium",
 	};

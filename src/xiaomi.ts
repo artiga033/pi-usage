@@ -112,6 +112,9 @@ export function parseXiaomiCreditsPayload(payload: unknown): UsageApiWindows | u
 	const window: SubscriptionQuotaWindow = {
 		usedPercent,
 		remainingPercent: clampPercent(100 - usedPercent),
+		limit: total,
+		used: usedCredits,
+		...(remaining !== undefined ? { remaining: Math.max(0, remaining) } : {}),
 		...(endAt !== undefined && { resetAt: endAt }),
 	};
 

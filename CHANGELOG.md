@@ -8,6 +8,9 @@
 - Codex, Anthropic (OAuth), and MiniMax no longer fall back to a paid model request when their usage endpoint fails; the endpoint error is reported instead.
 - GitHub Copilot, Anthropic API-key auth, OpenCode Zen, Xiaomi Token Plan, and Qwen Token Plan have no read-only endpoint, so they are updated exclusively from passive response headers and simply show no data until such headers arrive.
 - Removed the probe engine, probe model catalogs, and the `checked N/M models`/`available: N account models` display lines.
+- Unified report/widget window format to used percentages only (`⚡ Usage Limits (used %)`): removed the redundant `used` suffix and `/ x% left` column, measured label/percentage/detail columns dynamically from rendered rows (rounded to a 2-column grid) so all provider sections align, and added exact counters in parentheses when available (Copilot, Kimi, Xiaomi, MiniMax). Unlimited windows keep their row and render as `unlimited` (including MiniMax Token Plan).
+- Footer window tokens may include exact counters, e.g. `github-copilot:15%p(45/300)/1h`; the footer grammar is documented in README for machine parsing.
+- Removed the startup report's `Widget disabled. Enable: ...` help line.
 
 ## [0.3.0] - 2026-12-15
 

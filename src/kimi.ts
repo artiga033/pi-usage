@@ -36,10 +36,14 @@ function quotaWindow(value: unknown): SubscriptionQuotaWindow | undefined {
 		: usedPercent !== undefined
 			? clampPercent(100 - usedPercent)
 			: undefined;
+	const usedCount = used ?? (remaining !== undefined ? limit - remaining : undefined);
 
 	return {
 		usedPercent,
 		remainingPercent,
+		limit,
+		...(usedCount !== undefined ? { used: Math.max(0, usedCount) } : {}),
+		...(remaining !== undefined ? { remaining: Math.max(0, remaining) } : {}),
 		resetAt: resetAt > 0 ? resetAt : undefined,
 		resetAfterSeconds: resetAfterFromAt(resetAt),
 	};

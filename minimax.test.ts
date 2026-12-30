@@ -143,7 +143,7 @@ test("MiniMax token plan handles status, unlimited windows, model selection, and
 	});
 	assert.equal(exhausted.windows?.rolling?.usedPercent, 100);
 	assert.equal(exhausted.windows?.rolling?.remainingPercent, 0);
-	assert.equal(exhausted.windows?.weekly, undefined);
+	assert.equal(exhausted.windows?.weekly?.unlimited, true);
 
 	const unlimited = parseMinimaxTokenPlan({
 		base_resp: { status_code: 0 },
@@ -151,7 +151,24 @@ test("MiniMax token plan handles status, unlimited windows, model selection, and
 	});
 	assert.equal(unlimited.error, undefined);
 	assert.equal(unlimited.unlimited, true);
-	assert.deepEqual(unlimited.windows, {});
+	assert.deepEqual(unlimited.windows, {
+		rolling: { usedPercent: 0, remainingPercent: 100, unlimited: true },
+		weekly: { usedPercent: 0, remainingPercent: 100, unlimited: true },
+	});
+	const unlimitedReport = buildStartupUsageMessage({
+		minimax: [{
+			kind: "token-plan",
+			provider: "minimax",
+			label: "MiniMax",
+			shortLabel: "MiniMax",
+			available: true,
+			status: "available",
+			...unlimited.windows,
+		}],
+		subscriptions: [],
+	});
+	assert.match(unlimitedReport, /rolling\s+unlimited/);
+	assert.match(unlimitedReport, /week\s+unlimited/);
 
 	const selected = parseMinimaxTokenPlan({
 		base_resp: { status_code: 0 },
@@ -409,7 +426,7 @@ test("MiniMax report and footer render token plan windows and useful balance det
 		currency: "CNY",
 		error: "HTTP 500",
 	}, plain), "error");
-	assert.match(buildStartupUsageMessage({ minimax: [tokenPlan, account], subscriptions: [] }, false), /MiniMax CN/);
+	assert.match(buildStartupUsageMessage({ minimax: [tokenPlan, account], subscriptions: [] }), /MiniMax CN/);
 
 	let status: string | undefined;
 	updateFooterStatus({

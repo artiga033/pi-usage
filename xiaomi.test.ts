@@ -114,6 +114,9 @@ test("Xiaomi credits map one billing period onto its matching quota window", () 
 		monthly: {
 			usedPercent: 25,
 			remainingPercent: 75,
+			limit: 1000,
+			used: 250,
+			remaining: 750,
 			resetAt: Date.UTC(2026, 10, 1) / 1000,
 		},
 	});
@@ -144,15 +147,23 @@ test("Xiaomi credits derive missing counters and never report spare quota from m
 	assert.deepEqual(parseXiaomiCreditsPayload({ quota: { total_credits: 100, used_credits: "NaN", remaining_credits: 25 } })?.monthly, {
 		usedPercent: 75,
 		remainingPercent: 25,
+		limit: 100,
+		used: 75,
+		remaining: 25,
 	});
 	assert.deepEqual(parseXiaomiCreditsPayload({ quota: { total_credits: "100", used_credits: "25", remaining_credits: [] } })?.monthly, {
 		usedPercent: 25,
 		remainingPercent: 75,
+		limit: 100,
+		used: 25,
 	});
 	// Overspending is clamped to a full window instead of a negative percent.
 	assert.deepEqual(parseXiaomiCreditsPayload({ quota: { total_credits: 100, used_credits: 150, remaining_credits: 0 } })?.monthly, {
 		usedPercent: 100,
 		remainingPercent: 0,
+		limit: 100,
+		used: 150,
+		remaining: 0,
 	});
 	for (const bad of [
 		undefined, null, [], "token_plan", {}, { quota: {} },
@@ -210,7 +221,7 @@ test("Xiaomi report and footer display total and useful balance breakdown", () =
 	assert.equal(xiaomiFooter({ error: "HTTP 500" }, plain), "error");
 	assert.equal(xiaomiFooter({}, plain), "");
 
-	assert.match(buildStartupUsageMessage({ xiaomi: usage, subscriptions: [] }, false), /Xiaomi/);
+	assert.match(buildStartupUsageMessage({ xiaomi: usage, subscriptions: [] }), /Xiaomi/);
 	assert.match(renderXiaomi({ availableBalance: 0.5, currency: "CNY", available: false }, plain).join("\n"), /balance too low/);
 
 	let status: string | undefined;

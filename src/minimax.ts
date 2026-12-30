@@ -198,26 +198,30 @@ const WEEKLY_FIELDS: WindowFields = {
 
 function quotaWindow(row: Record<string, unknown>, fields: WindowFields): { window?: SubscriptionQuotaWindow; unlimited: boolean } {
 	const status = jsonNumber(row[fields.status]);
-	if (status === 3) return { unlimited: true };
+	if (status === 3) {
+		return {
+			unlimited: true,
+			window: { usedPercent: 0, remainingPercent: 100, unlimited: true },
+		};
+	}
 
 	const resetAt = resetAtFromTimestamp(row[fields.endTime]);
 	const resetAfterSeconds = resetAfterFromMillis(row[fields.remainsTime]);
 	let usedPercent = parsePercent(row[fields.usedPercent]);
 	let remainingPercent = parsePercent(row[fields.remainingPercent]);
+	const total = jsonNumber(row[fields.total]);
+	const reported = jsonNumber(row[fields.count]);
+	const hasCounts = total !== undefined && total > 0 && reported !== undefined && reported >= 0 && reported <= total;
 
 	if (usedPercent !== undefined) {
 		remainingPercent ??= clampPercent(100 - usedPercent);
 	} else if (remainingPercent !== undefined) {
 		usedPercent = clampPercent(100 - remainingPercent);
-	} else {
-		const total = jsonNumber(row[fields.total]);
-		const reported = jsonNumber(row[fields.count]);
-		if (total !== undefined && total > 0 && reported !== undefined && reported >= 0 && reported <= total) {
-			// Without an authoritative percent, preserve the legacy meaning of
-			// *_usage_count as remaining quota (matching MiniMax's own CLI).
-			remainingPercent = clampPercent((reported / total) * 100);
-			usedPercent = clampPercent(100 - remainingPercent);
-		}
+	} else if (hasCounts) {
+		// Without an authoritative percent, preserve the legacy meaning of
+		// *_usage_count as remaining quota (matching MiniMax's own CLI).
+		remainingPercent = clampPercent((reported / total) * 100);
+		usedPercent = clampPercent(100 - remainingPercent);
 	}
 
 	if (status === 2) {
@@ -231,6 +235,7 @@ function quotaWindow(row: Record<string, unknown>, fields: WindowFields): { wind
 		window: {
 			usedPercent: clampPercent(usedPercent),
 			remainingPercent: clampPercent(remainingPercent ?? 100 - usedPercent),
+			...(hasCounts ? { limit: total, remaining: reported, used: Math.max(0, total - reported) } : {}),
 			...(resetAt !== undefined
 				? { resetAt }
 				: resetAfterSeconds !== undefined ? { resetAfterSeconds } : {}),
@@ -268,11 +273,9 @@ export function parseMinimaxTokenPlan(payload: unknown, preferredModelId?: strin
 	const windows: UsageApiWindows = {};
 	if (rolling.window) windows.rolling = rolling.window;
 	if (weekly.window) windows.weekly = weekly.window;
-	if (!windows.rolling && !windows.weekly) {
-		if (rolling.unlimited || weekly.unlimited) return { windows, unlimited: true };
-		return { error: "no usage windows" };
-	}
-	return { windows };
+	const unlimited = rolling.unlimited || weekly.unlimited;
+	if (!windows.rolling && !windows.weekly && !unlimited) return { error: "no usage windows" };
+	return { windows, ...(unlimited ? { unlimited: true } : {}) };
 }
 
 /** Convenience parser returning only usable quota windows. */

@@ -1516,7 +1516,7 @@ describe("checkSubscriptionProviderUsage with a usage endpoint", () => {
 		const expected = "Demo usage API: usage exploded";
 		assert.equal(usage.errorMessage, expected);
 		assert.equal(usage.error, expected);
-		assert.ok(buildStartupUsageMessage({ subscriptions: [usage] }, false).includes(expected));
+		assert.ok(buildStartupUsageMessage({ subscriptions: [usage] }).includes(expected));
 	});
 
 	it("reports an unusable usage payload as an error", async () => {
@@ -2270,6 +2270,21 @@ describe("updateFooterStatus", () => {
 			requests: { usedPercent: 20, resetAfterSeconds: 7200 },
 		});
 		assert.equal(captureFooter({ copilot: copilotBoth, subscriptions: [] }, "github-copilot"), "github-copilot:10%p/1h");
+		const copilotExact = copilotUsage({
+			premiumRequests: { usedPercent: 15, used: 45, limit: 300, resetAfterSeconds: 3600 },
+		});
+		assert.equal(captureFooter({ copilot: copilotExact, subscriptions: [] }, "github-copilot"), "github-copilot:15%p(45/300)/1h");
+		assert.equal(
+			captureFooter({
+				copilot: copilotUsage({ status: "rate_limited", premiumRequests: { usedPercent: 15, used: 45, limit: 300, resetAfterSeconds: 3600 } }),
+				subscriptions: [],
+			}, "github-copilot"),
+			"github-copilot:ran out, 15%p(45/300)/1h",
+		);
+		assert.equal(
+			captureFooter({ copilot: copilotUsage({ premiumRequests: { usedPercent: 0, unlimited: true, remainingPercent: 100 } }), subscriptions: [] }, "github-copilot"),
+			"github-copilot:unlimited",
+		);
 		assert.equal(
 			captureFooter({ copilot: copilotUsage({ requests: { usedPercent: 20, resetAfterSeconds: 7200 } }), subscriptions: [] }, "github-copilot"),
 			"github-copilot:20%r/2h",
@@ -2456,6 +2471,32 @@ describe("renderCopilotWindows", () => {
 		assert.match(result, /gpt-5-mini/);
 	});
 
+	it("renders exact request counters when the window reports them", () => {
+		const copilot: CopilotUsage = {
+			available: true,
+			status: "available",
+			premiumRequests: { usedPercent: 15, used: 45, limit: 300, remainingPercent: 85, resetAfterSeconds: 3600 },
+			requests: { usedPercent: 10, limit: 1000, remaining: 900, resetAfterSeconds: 3600 },
+		};
+		const result = renderCopilotWindows(copilot, identity, false).join("\n");
+		assert.match(result, /premium\s+.*\s+15% \(45\/300\)\s+resets in 1h/);
+		assert.match(result, /requests\s+.*\s+10% \(100\/1000\)\s+resets in 1h/);
+		assert.doesNotMatch(result, /left/);
+		assert.doesNotMatch(result, /used/);
+	});
+
+	it("renders unlimited windows and omits detail when only percentages exist", () => {
+		const copilot: CopilotUsage = {
+			available: true,
+			status: "available",
+			premiumRequests: { usedPercent: 0, unlimited: true, remainingPercent: 100 },
+			requests: { usedPercent: 10, remainingPercent: 90 },
+		};
+		const result = renderCopilotWindows(copilot, identity, false).join("\n");
+		assert.match(result, /premium\s+unlimited/);
+		assert.match(result, /requests\s+.*\s+10%\s*$/m);
+	});
+
 	it("renders retry-only rate limit", () => {
 		const copilot: CopilotUsage = {
 			available: false,
@@ -2578,7 +2619,7 @@ describe("renderSubscriptionWindows", () => {
 		};
 		const result = renderSubscriptionWindows(subscription, identity, false).join("\n");
 		assert.match(result, /rolling/);
-		assert.match(result, /-- used.*stale/);
+		assert.match(result, /--\s+stale/);
 		assert.doesNotMatch(result, /refreshing/);
 		assert.doesNotMatch(result, /100%/);
 		assert.match(result, /61%/);
@@ -2655,26 +2696,42 @@ describe("buildUsageWidget", () => {
 // ───────── buildStartupUsageMessage ─────────
 
 describe("buildStartupUsageMessage", () => {
-	it("includes help when requested", () => {
-		const result = buildStartupUsageMessage({ subscriptions: [] }, true);
-		assert.match(result, /showWidget/);
+	it("does not append widget enable help", () => {
+		const result = buildStartupUsageMessage({ subscriptions: [] });
+		assert.doesNotMatch(result, /showWidget/);
 	});
 
-	it("omits help when not requested", () => {
-		const result = buildStartupUsageMessage({ subscriptions: [] }, false);
-		assert.doesNotMatch(result, /showWidget/);
+	it("aligns window columns across provider sections and labels used percent once", () => {
+		const codex = makeCodexUsage({ planType: "plus", primaryUsedPercent: 49, secondaryUsedPercent: 62, primaryResetAfterSeconds: 300, secondaryResetAfterSeconds: 328320 });
+		const copilot: CopilotUsage = {
+			available: true,
+			status: "available",
+			premiumRequests: { usedPercent: 15, used: 45, limit: 300, resetAfterSeconds: 3600 },
+		};
+		const go = makeGoUsage({ rolling: { usedPercent: 20, resetAfterSeconds: 11520 } });
+		const result = buildStartupUsageMessage({ codex, copilot, go, subscriptions: [] });
+		assert.match(result, /Usage Limits \(used %\)/);
+		assert.match(result, /15% \(45\/300\)/);
+		assert.doesNotMatch(result, /% left/);
+		assert.doesNotMatch(result, /% used/);
+		const resetColumns = result
+			.split("\n")
+			.filter((line) => line.includes("resets in"))
+			.map((line) => line.indexOf("resets in"));
+		assert.ok(resetColumns.length >= 4);
+		assert.equal(new Set(resetColumns).size, 1, `misaligned reset columns: ${resetColumns.join(",")}`);
 	});
 
 	it("renders both services", () => {
 		const codex = makeCodexUsage({ planType: "plus", primaryUsedPercent: 30, secondaryUsedPercent: 40 });
-		const result = buildStartupUsageMessage({ codex, go: makeGoUsage(), subscriptions: [] }, false);
+		const result = buildStartupUsageMessage({ codex, go: makeGoUsage(), subscriptions: [] });
 		assert.match(result, /Usage Limits/);
 		assert.match(result, /Codex/);
 		assert.match(result, /OpenCode Go/);
 	});
 
 	it("omits unconfigured services instead of showing 'not configured'", () => {
-		const result = buildStartupUsageMessage({ subscriptions: [] }, false);
+		const result = buildStartupUsageMessage({ subscriptions: [] });
 		assert.doesNotMatch(result, /not configured/);
 		assert.doesNotMatch(result, /Codex/);
 		assert.doesNotMatch(result, /OpenCode Go/);
@@ -2689,7 +2746,7 @@ describe("buildStartupUsageMessage", () => {
 			status: "available",
 			workingModel: "big-pickle",
 		};
-		const result = buildStartupUsageMessage({ subscriptions: [subscription] }, false);
+		const result = buildStartupUsageMessage({ subscriptions: [subscription] });
 		assert.match(result, /OpenCode Zen/);
 		assert.match(result, /big-pickle/);
 	});

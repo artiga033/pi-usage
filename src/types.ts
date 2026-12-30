@@ -84,6 +84,7 @@ export interface CopilotRateLimitWindow {
 	used?: number;
 	usedPercent?: number;
 	remainingPercent?: number;
+	unlimited?: boolean;
 	resetAfterSeconds?: number;
 	resetAt?: number;
 	resource?: string;
@@ -130,6 +131,11 @@ export interface AnthropicUsage {
 export interface SubscriptionQuotaWindow {
 	usedPercent?: number;
 	remainingPercent?: number;
+	/** Exact counters when the provider reports them. */
+	used?: number;
+	limit?: number;
+	remaining?: number;
+	unlimited?: boolean;
 	resetAfterSeconds?: number;
 	resetAt?: number;
 }
