@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
@@ -191,6 +191,40 @@ test("Copilot supports header-only auth and same-origin model headers", async (t
 		return new Response(null, { status: 200 });
 	});
 	assert.equal((await checkCopilotUsage(ctx, await getCopilotAuth(ctx))).status, "available");
+});
+
+test("Copilot uses the free usage API with the stored OAuth token instead of probing", async (t) => {
+	const authPath = join(testAgentDir, "auth.json");
+	writeFileSync(authPath, JSON.stringify({
+		"github-copilot": { type: "oauth", access: "tid=old;proxy-ep=proxy.individual.githubcopilot.com", refresh: "ghu-refresh-token", expires: 1 },
+	}));
+	try {
+		const ctx = context("github-copilot", {
+			baseUrl: "https://api.individual.githubcopilot.com",
+			apiKey: "tid=old;proxy-ep=proxy.individual.githubcopilot.com",
+			headers: { Authorization: "Bearer tid=old;proxy-ep=proxy.individual.githubcopilot.com", "X-Gateway": "secret" },
+		}, [{ id: "gpt-test", api: "openai-completions", baseUrl: "https://api.individual.githubcopilot.com" }]);
+		const fetch = t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
+			assert.equal(String(url), "https://api.github.com/copilot_internal/user");
+			assert.equal(init.redirect, "error");
+			const headers = new Headers(init.headers);
+			assert.equal(headers.get("authorization"), "Bearer ghu-refresh-token");
+			assert.equal(headers.get("copilot-integration-id"), null);
+			assert.equal(headers.get("x-gateway"), null);
+			return Response.json({
+				quota_reset_date_utc: "2030-01-01T00:00:00.000Z",
+				quota_snapshots: { premium_interactions: { entitlement: 1500, remaining: 468, credits_used: 1031, percent_remaining: 31.2 } },
+			});
+		});
+		const usage = await checkCopilotUsage(ctx, await getCopilotAuth(ctx));
+		assert.equal(usage.source, "usage_api");
+		assert.equal(usage.status, "available");
+		assert.equal(usage.premiumRequests?.usedPercent, 68.8);
+		assert.equal(usage.premiumRequests?.remainingPercent, 31.2);
+		assert.equal(fetch.mock.callCount(), 1);
+	} finally {
+		rmSync(authPath, { force: true });
+	}
 });
 
 test("Copilot never copies foreign-origin model credentials to its resolved endpoint", async (t) => {

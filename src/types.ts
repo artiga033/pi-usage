@@ -85,6 +85,7 @@ export interface GoCheckModel extends SubscriptionProbeModel {
 
 export interface CopilotAuth {
 	token?: string;
+	oauthToken?: string;
 	headers?: ProviderHeaders;
 	source: string;
 	baseUrl: string;
@@ -113,7 +114,7 @@ export interface CopilotUsage {
 	checkedModels?: number;
 	totalModels?: number;
 	availableModels?: number;
-	source?: "probe" | "headers";
+	source?: "probe" | "headers" | "usage_api";
 	requests?: CopilotRateLimitWindow;
 	premiumRequests?: CopilotRateLimitWindow;
 	retryAfterSeconds?: number;

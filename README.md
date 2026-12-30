@@ -46,11 +46,11 @@ When pi starts up, **pi-usage** automatically:
    - Whether Claude is **available** or **rate limited**
    - (API-key auth has no subscription usage endpoint, so it only reports availability via a minimal probe)
 
-3. **GitHub Copilot** — Uses the same GitHub Copilot OAuth token that pi uses. It shows:
-   - Whether Copilot models are **available** or **rate limited**
-   - Generic request rate-limit percentages when GitHub exposes `x-ratelimit-*` headers
-   - Premium-request quota percentages if GitHub exposes Copilot quota headers in the future
-   - Which low-cost Copilot model was checked
+3. **GitHub Copilot** — Calls GitHub's read-only Copilot user endpoint (`GET https://api.github.com/copilot_internal/user`) with the same GitHub OAuth token that pi uses, and falls back to a minimal probe only if the usage endpoint fails. It shows:
+   - **Premium-request quota percentage** and its reset time from the usage API
+   - Whether Copilot models are **available**, **rate limited**, or **quota exhausted**
+   - Generic request rate-limit percentages from `x-ratelimit-*` headers when exposed
+   - Which low-cost Copilot model was checked when falling back to a probe
 
 4. **OpenCode Go** — Checks the dashboard quota first, then probes Go models only if dashboard scraping is not configured or fails. It shows:
    - **Rolling, weekly, and monthly usage percentages** from the OpenCode Go dashboard, when configured
@@ -130,11 +130,13 @@ Through pi, `pi-usage` also recognizes `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_API_K
 
 ### GitHub Copilot
 
-No additional setup needed if you already use pi's GitHub Copilot login. `pi-usage` resolves effective `github-copilot` authentication through pi's model registry, including provider-managed OAuth refresh and the account-specific base URL. Account metadata, including allowed models when available, is read from stored credentials.
+No additional setup needed if you already use pi's GitHub Copilot login. `pi-usage` resolves effective `github-copilot` authentication through pi's model registry, including provider-managed OAuth refresh and the account-specific base URL. Account metadata, including the enterprise domain and allowed models when available, is read from stored credentials.
+
+The proactive check calls `GET https://api.github.com/copilot_internal/user` (or `https://api.<enterprise-domain>/copilot_internal/user` for GitHub Enterprise) with the stored GitHub OAuth token. It makes **no model request** and does not draw from your Copilot quota. If the usage endpoint fails, pi-usage falls back to a minimal 1-token request to a low-cost available Copilot model.
 
 If you haven't set up Copilot yet, run `/login` in pi and select the GitHub Copilot provider.
 
-Pi recognizes `COPILOT_GITHUB_TOKEN`; `GITHUB_COPILOT_TOKEN` is not a supported alias. The proactive Copilot check makes a minimal 1-token request to a low-cost available Copilot model.
+Pi recognizes `COPILOT_GITHUB_TOKEN`; `GITHUB_COPILOT_TOKEN` is not a supported alias.
 
 ### OpenCode Go
 
@@ -375,9 +377,11 @@ For plain API-key auth there is no subscription usage endpoint or unified header
 
 ### GitHub Copilot
 
-GitHub Copilot does not currently expose a stable public quota-percentage API to pi-usage. pi-usage uses the current Copilot token for provider `github-copilot`, account-specific model availability from pi auth when present, and a minimal 1-token probe. When the model you have selected in pi is a `github-copilot` model (and your account allows it), pi-usage probes that model first; otherwise it uses a low-cost available model.
+pi-usage reads the monthly premium-request quota from `https://api.github.com/copilot_internal/user` using the stored GitHub OAuth token from pi auth (`github-copilot.refresh`) with a plain `Authorization: Bearer` header. The response's `quota_snapshots.premium_interactions` supplies `entitlement` (limit), `remaining`, `credits_used` (used), `percent_remaining`, and `quota_reset_date_utc` (reset time). Enterprise logins use `https://api.<enterprise-domain>/copilot_internal/user`.
 
-It parses generic GitHub/Copilot response headers when available:
+If the usage endpoint fails, pi-usage uses the current Copilot token for provider `github-copilot`, account-specific model availability from pi auth when present, and a minimal 1-token probe. When the model you have selected in pi is a `github-copilot` model (and your account allows it), pi-usage probes that model first; otherwise it uses a low-cost available model.
+
+It also parses generic GitHub/Copilot response headers when available:
 
 | Header | Description |
 |--------|-------------|
@@ -440,7 +444,7 @@ Widget display uses pi-style extension config files:
 | `ANTHROPIC_OAUTH_TOKEN` | unset | Optional Anthropic OAuth token override for Claude Pro/Max checks |
 | `ANTHROPIC_API_KEY` | unset | Optional Anthropic API key fallback for rate-limit checks |
 | `ANTHROPIC_AUTH_TOKEN` | unset | Bearer authentication for an Anthropic gateway configured in pi; probes remain bound to its resolved origin |
-| `COPILOT_GITHUB_TOKEN` | unset | GitHub Copilot API token resolved through pi for Copilot checks |
+| `COPILOT_GITHUB_TOKEN` | unset | GitHub Copilot token resolved through pi; OAuth login supplies the read-only usage API token |
 | `OPENCODE_API_KEY` | unset | OpenCode API key used for OpenCode Go and OpenCode Zen model availability probes |
 | `OPENROUTER_API_KEY` | unset | OpenRouter key resolved through pi for read-only accounting checks |
 | `DEEPSEEK_API_KEY` | unset | DeepSeek API key resolved through pi for read-only balance accounting |
