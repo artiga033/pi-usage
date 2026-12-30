@@ -187,30 +187,7 @@ export interface SubscriptionUsage {
 	error?: string;
 }
 
-export interface OpenCodeGoUsage extends SubscriptionUsage {
-	/** Dashboard quota fetch/parse failure, shown alongside probe results. */
-	quotaError?: string;
-}
-
-export interface OpenCodeGoQuotaConfig {
-	workspaceId: string;
-	authCookie: string;
-	source: string;
-}
-
-export interface OpenCodeGoQuotaConfigState {
-	config?: OpenCodeGoQuotaConfig;
-	error?: string;
-}
-
-export interface OpenCodeGoQuotaResult {
-	configured: boolean;
-	source?: string;
-	rolling?: SubscriptionQuotaWindow;
-	weekly?: SubscriptionQuotaWindow;
-	monthly?: SubscriptionQuotaWindow;
-	error?: string;
-}
+export type OpenCodeGoUsage = SubscriptionUsage;
 
 export type RefreshTrigger = "startup" | "manual" | "auto";
 

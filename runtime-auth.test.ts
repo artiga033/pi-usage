@@ -235,20 +235,26 @@ async function sharedOpenCodeContext(t: TestContext, target: "opencode" | "openc
 	assert.ok(auth);
 	assert.equal(auth.fallbackProvider, source);
 	const check = () => target === "opencode-go"
-		? checkOpenCodeGoUsage(setup.ctx, auth, {}, undefined, setup.model)
+		? checkOpenCodeGoUsage(setup.ctx, auth, undefined, setup.model)
 		: checkSubscriptionProviderUsage(setup.ctx, config, auth, undefined, setup.model);
 	return { ...setup, source, auth, check };
 }
 
 for (const target of ["opencode", "opencode-go"] as const) {
-	test(`real ${target} probes retain explicitly shared credentials and model routing`, async (t) => {
+	test(`real ${target} checks retain explicitly shared credentials`, async (t) => {
 		const { baseUrl, model, check } = await sharedOpenCodeContext(t, target);
 		const fetch = t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
-			assert.equal(String(url), `${baseUrl}/chat/completions`);
 			assert.equal(init.redirect, "error");
 			const headers = new Headers(init.headers);
 			assert.equal(headers.get("authorization"), "Bearer shared-key");
 			assert.equal(headers.get("x-shared"), "required");
+			if (target === "opencode-go") {
+				assert.equal(String(url), "https://opencode.ai/inference/go/v1/usage");
+				assert.equal(headers.get("x-route"), "shared-route");
+				assert.equal(headers.get("x-model-secret"), null);
+				return Response.json({ usage: { rolling: { status: "ok", percent: 10 } } });
+			}
+			assert.equal(String(url), `${baseUrl}/chat/completions`);
 			assert.equal(headers.get("x-route"), "model-route");
 			assert.equal(headers.get("x-model-secret"), "model-secret");
 			assert.equal(JSON.parse(String(init.body)).model, model.id);
@@ -283,6 +289,9 @@ for (const target of ["opencode", "opencode-go"] as const) {
 				const expectedAuth = new Headers(modelAuthHeaders);
 				const leaf = api === "anthropic-messages" ? "messages" : api === "openai-responses" ? "responses" : "chat/completions";
 				const fetch = t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
+					if (target === "opencode-go" && String(url) === "https://opencode.ai/inference/go/v1/usage") {
+						return new Response("unavailable", { status: 503 });
+					}
 					assert.equal(String(url), `${baseUrl}/${leaf}`);
 					assert.equal(init.method, "POST");
 					assert.equal(init.redirect, "error");
@@ -300,7 +309,7 @@ for (const target of ["opencode", "opencode-go"] as const) {
 				// Once the model has its own auth, the alias is no longer a dependency.
 				runtime.unregisterProvider(source);
 				assert.equal((await check()).status, "available");
-				assert.equal(fetch.mock.callCount(), 2);
+				assert.equal(fetch.mock.callCount(), target === "opencode-go" ? 4 : 2);
 			});
 		}
 	}
@@ -310,6 +319,9 @@ for (const target of ["opencode", "opencode-go"] as const) {
 	test(`${target}/anthropic-messages route-only headers still permit shared auth`, async (t) => {
 		const { baseUrl, check } = await sharedOpenCodeContext(t, target, undefined, "anthropic-messages");
 		const fetch = t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
+			if (target === "opencode-go" && String(url) === "https://opencode.ai/inference/go/v1/usage") {
+				return new Response("unavailable", { status: 503 });
+			}
 			assert.equal(String(url), `${baseUrl}/messages`);
 			const headers = new Headers(init.headers);
 			assert.equal(headers.get("x-api-key"), "shared-key");
@@ -319,7 +331,7 @@ for (const target of ["opencode", "opencode-go"] as const) {
 			return new Response(null, { status: 200 });
 		});
 		assert.equal((await check()).status, "available");
-		assert.equal(fetch.mock.callCount(), 1);
+		assert.equal(fetch.mock.callCount(), target === "opencode-go" ? 2 : 1);
 	});
 }
 
@@ -330,7 +342,10 @@ test("model auth deletion markers survive shared-header merging and generated re
 	t.mock.method(ctx.modelRegistry, "getApiKeyAndHeaders", async () => ({
 		...canonical, headers: { ...canonical.headers, Authorization: null, "X-API-Key": null },
 	}));
-	const fetch = t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
+	const fetch = t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
+		if (String(url) === "https://opencode.ai/inference/go/v1/usage") {
+			return new Response("unavailable", { status: 503 });
+		}
 		const headers = new Headers(init.headers);
 		assert.equal(headers.get("authorization"), null);
 		assert.equal(headers.get("x-api-key"), null);
@@ -339,7 +354,7 @@ test("model auth deletion markers survive shared-header merging and generated re
 		return new Response(null, { status: 200 });
 	});
 	assert.equal((await check()).status, "available");
-	assert.equal(fetch.mock.callCount(), 1);
+	assert.equal(fetch.mock.callCount(), 2);
 });
 
 test("shared OpenCode credentials also work for a selected model absent from the catalog", async (t) => {

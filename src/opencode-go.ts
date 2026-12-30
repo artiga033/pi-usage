@@ -1,20 +1,20 @@
 import type {
 	BoundProviderAuth,
 	GoCheckModel,
-	OpenCodeGoQuotaConfig,
-	OpenCodeGoQuotaConfigState,
-	OpenCodeGoQuotaResult,
 	OpenCodeGoUsage,
 	PassiveUsageUpdate,
 	SelectedModel,
 	SubscriptionQuotaWindow,
+	UsageApiWindows,
 	UsageContext,
 } from "./types.ts";
-import { OPENCODE_GO_DASHBOARD_URL_PREFIX, OPENCODE_GO_PROVIDER } from "./config.ts";
-import { clampPercent, errorText, truncate } from "./format.ts";
-import { cancelResponseBody, fetchWithTimeout, piUsageUserAgent, readResponseText } from "./http.ts";
+import { OPENCODE_GO_PROVIDER, OPENCODE_GO_USAGE_URL } from "./config.ts";
+import { clampPercent } from "./format.ts";
+import { parseResetAtSeconds, resetAfterFromAt } from "./headers.ts";
+import { jsonNumber, jsonObject } from "./json.ts";
 import {
 	checkSubscriptionProviderUsage,
+	checkSubscriptionUsageApi,
 	getSubscriptionAuth,
 	parseQuotaWindow,
 	parseSubscriptionUsageHeaders,
@@ -40,6 +40,52 @@ const DOCUMENTED_GO_MODELS: GoCheckModel[] = [
 	{ id: "glm-5.1", api: "openai-completions", endpoint: "https://opencode.ai/zen/go/v1/chat/completions", costRank: 10 },
 ];
 
+// ───────── Usage API Parsing ─────────
+
+function parseOpenCodeGoUsageApiWindow(value: unknown): SubscriptionQuotaWindow | undefined {
+	const entry = jsonObject(value);
+	if (!entry) return undefined;
+
+	const percent = jsonNumber(entry.percent);
+	if (percent === undefined) return undefined;
+
+	const usedPercent = clampPercent(percent);
+	const resetAt = parseResetAtSeconds(typeof entry.resetsAt === "string" ? entry.resetsAt : undefined);
+	return {
+		usedPercent,
+		remainingPercent: clampPercent(100 - usedPercent),
+		resetAt: resetAt > 0 ? resetAt : undefined,
+		resetAfterSeconds: resetAfterFromAt(resetAt),
+	};
+}
+
+/** True when any window in OpenCode Go's usage payload reports `status: "rate-limited"`. */
+export function isOpenCodeGoUsageRateLimited(payload: unknown): boolean {
+	const usage = jsonObject(jsonObject(payload)?.usage);
+	if (!usage) return false;
+	return QUOTA_WINDOW_KINDS.some((kind) => jsonObject(usage[kind])?.status === "rate-limited");
+}
+
+/**
+ * Parse OpenCode Go's `GET /inference/go/v1/usage` payload into generic quota windows.
+ *
+ * Shape:
+ *   usage.rolling | usage.weekly | usage.monthly:
+ *     { status: "ok" | "rate-limited", percent: number, resetsAt?: string }
+ */
+export function parseOpenCodeGoUsagePayload(payload: unknown): UsageApiWindows | undefined {
+	const usage = jsonObject(jsonObject(payload)?.usage);
+	if (!usage) return undefined;
+
+	const out: UsageApiWindows = {};
+	for (const kind of QUOTA_WINDOW_KINDS) {
+		const window = parseOpenCodeGoUsageApiWindow(usage[kind]);
+		if (window) out[kind] = window;
+	}
+
+	return out.rolling || out.weekly || out.monthly ? out : undefined;
+}
+
 const OPENCODE_GO_PROVIDER_CONFIG: SubscriptionProviderConfig = {
 	provider: OPENCODE_GO_PROVIDER,
 	label: "OpenCode Go",
@@ -50,6 +96,11 @@ const OPENCODE_GO_PROVIDER_CONFIG: SubscriptionProviderConfig = {
 	preferredModelIds: [PREFERRED_GO_PROBE_MODEL],
 	documentedModels: DOCUMENTED_GO_MODELS,
 	quotaHeaderPrefixes: ["opencode-go", "opencode"],
+	usageApi: {
+		url: OPENCODE_GO_USAGE_URL,
+		parse: parseOpenCodeGoUsagePayload,
+		rateLimited: isOpenCodeGoUsageRateLimited,
+	},
 };
 
 const GO_QUOTA_HEADER_PREFIXES = OPENCODE_GO_PROVIDER_CONFIG.quotaHeaderPrefixes!;
@@ -65,53 +116,11 @@ export async function getOpenCodeApiKey(ctx: Pick<UsageContext, "modelRegistry">
 	return (await getOpenCodeAuth(ctx))?.apiKey;
 }
 
-// ───────── Dashboard Quota Parsing ─────────
-
-export function parseOpenCodeGoUsageWindow(html: string, key: QuotaWindowKind): SubscriptionQuotaWindow | undefined {
-	const objectMatch = new RegExp(`${key}Usage:\\$R\\[\\d+\\]=\\{([^}]*)\\}`).exec(html);
-	const body = objectMatch?.[1];
-	if (!body) return undefined;
-
-	const usageMatch = /usagePercent:(\d+(?:\.\d+)?)/.exec(body);
-	if (!usageMatch) return undefined;
-
-	const usedPercent = clampPercent(Number(usageMatch[1]));
-	const resetMatch = /resetInSec:(\d+(?:\.\d+)?)/.exec(body);
-	const resetAfterSeconds = resetMatch ? Math.max(0, Math.round(Number(resetMatch[1]))) : 0;
-	return {
-		usedPercent,
-		remainingPercent: clampPercent(100 - usedPercent),
-		resetAfterSeconds,
-		resetAt: resetAfterSeconds > 0 ? Math.round(Date.now() / 1000) + resetAfterSeconds : undefined,
-	};
-}
-
-export function parseOpenCodeGoDashboardUsage(html: string): Omit<OpenCodeGoQuotaResult, "configured" | "source"> {
-	const rolling = parseOpenCodeGoUsageWindow(html, "rolling");
-	const weekly = parseOpenCodeGoUsageWindow(html, "weekly");
-	const monthly = parseOpenCodeGoUsageWindow(html, "monthly");
-	if (!rolling && !weekly && !monthly) {
-		const snippet = truncate(html, 300).replace(/\s+/g, " ");
-		return {
-			error: `OpenCode Go dashboard structure not recognized. HTML: ${snippet}`,
-		};
-	}
-
-	return { rolling, weekly, monthly };
-}
-
 // ───────── Passive Header Parsing ─────────
-
-/** True when any quota window has usage data. */
-export function hasGoQuotaData(
-	usage: Pick<OpenCodeGoQuotaResult, QuotaWindowKind> | undefined,
-): boolean {
-	return QUOTA_WINDOW_KINDS.some((window) => usage?.[window]?.usedPercent !== undefined);
-}
 
 /** True when every quota window has a displayable usage percentage. */
 export function hasCompleteGoQuotaData(
-	usage: Pick<OpenCodeGoQuotaResult, QuotaWindowKind> | undefined,
+	usage: Pick<OpenCodeGoUsage, QuotaWindowKind> | undefined,
 ): boolean {
 	return QUOTA_WINDOW_KINDS.every((window) => usage?.[window]?.usedPercent !== undefined);
 }
@@ -145,95 +154,53 @@ export function parseOpenCodeGoUsageHeaders(
 	modelId?: string,
 	previous?: OpenCodeGoUsage,
 ): PassiveUsageUpdate<OpenCodeGoUsage> | undefined {
-	const parsed = parseSubscriptionUsageHeaders(OPENCODE_GO_PROVIDER_CONFIG, headers, status, modelId, previous);
-	if (!parsed) return undefined;
-
-	// Fresh quota headers supersede any stale dashboard error.
-	const hasQuotaHeaders = hasOpenCodeGoQuotaHeaders(headers);
-	return {
-		hasSignal: parsed.hasSignal,
-		usage: { ...parsed.usage, quotaError: hasQuotaHeaders ? undefined : previous?.quotaError },
-	};
-}
-
-// ───────── Dashboard Quota Fetch ─────────
-
-async function fetchOpenCodeGoQuota(config: OpenCodeGoQuotaConfig, signal?: AbortSignal): Promise<OpenCodeGoQuotaResult> {
-	const base: OpenCodeGoQuotaResult = { configured: true, source: config.source };
-
-	try {
-		const response = await fetchWithTimeout(
-			`${OPENCODE_GO_DASHBOARD_URL_PREFIX}/${encodeURIComponent(config.workspaceId)}/go`,
-			{
-				headers: {
-					"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-					"Cookie": `auth=${config.authCookie}`,
-					"User-Agent": piUsageUserAgent(),
-				},
-			},
-			signal,
-		);
-
-		if (!response.ok) {
-			await cancelResponseBody(response);
-			return { ...base, error: `OpenCode Go quota dashboard returned HTTP ${response.status}` };
-		}
-
-		return { ...base, ...parseOpenCodeGoDashboardUsage(await readResponseText(response, signal)) };
-	} catch (e: unknown) {
-		return { ...base, error: errorText(e) };
-	}
-}
-
-async function checkOpenCodeGoQuota(configState: OpenCodeGoQuotaConfigState, signal?: AbortSignal): Promise<OpenCodeGoQuotaResult> {
-	if (configState.error) return { configured: false, error: configState.error };
-	if (!configState.config) return { configured: false };
-	return fetchOpenCodeGoQuota(configState.config, signal);
+	return parseSubscriptionUsageHeaders(OPENCODE_GO_PROVIDER_CONFIG, headers, status, modelId, previous);
 }
 
 // ───────── Public API ─────────
 
-/** Provider identity fields for usages built outside the generic probe. */
+/** Provider identity fields for usages built outside the shared subscription checks. */
 function goIdentity(): Pick<OpenCodeGoUsage, "provider" | "label" | "shortLabel"> {
 	const { provider, label, shortLabel } = OPENCODE_GO_PROVIDER_CONFIG;
 	return { provider, label, shortLabel };
 }
 
-/** Defined dashboard quota fields; never clobbers probe results with undefined. */
-function quotaFields(quota: OpenCodeGoQuotaResult): Partial<OpenCodeGoUsage> {
-	const fields: Partial<OpenCodeGoUsage> = {};
-	if (quota.source !== undefined) fields.quotaSource = quota.source;
-	if (quota.rolling) fields.rolling = quota.rolling;
-	if (quota.weekly) fields.weekly = quota.weekly;
-	if (quota.monthly) fields.monthly = quota.monthly;
-	return fields;
-}
-
 export async function checkOpenCodeGoUsage(
 	ctx: Pick<UsageContext, "modelRegistry">,
 	auth: BoundProviderAuth | undefined,
-	configState: OpenCodeGoQuotaConfigState,
 	signal?: AbortSignal,
 	preferredModel?: SelectedModel,
 ): Promise<OpenCodeGoUsage> {
-	const quota = await checkOpenCodeGoQuota(configState, signal);
+	if (!auth) {
+		return { ...goIdentity(), available: false, status: "no_key" };
+	}
 
-	// Dashboard quota is authoritative; skip the model probe when it is available.
-	if (hasGoQuotaData(quota)) {
-		const exhausted = [quota.rolling, quota.weekly, quota.monthly]
-			.some((window) => window?.usedPercent !== undefined && window.usedPercent >= 100);
+	const apiResult = await checkSubscriptionUsageApi(OPENCODE_GO_PROVIDER_CONFIG, auth, signal);
+	if (apiResult.success) return apiResult.usage;
+
+	// Never fall back to a model probe after cancellation or explicit auth/entitlement rejection.
+	if (signal?.aborted || apiResult.status === 401 || apiResult.status === 403) {
 		return {
 			...goIdentity(),
-			available: !exhausted,
-			status: exhausted ? "rate_limited" : "available",
-			...quotaFields(quota),
+			available: false,
+			status: "error",
+			source: "usage_api",
+			error: apiResult.error,
+			errorMessage: apiResult.error,
 		};
 	}
 
-	if (signal?.aborted) {
-		return { ...goIdentity(), available: false, status: "error", error: "OpenCode Go check aborted" };
+	const fallback = await checkSubscriptionProviderUsage(
+		ctx,
+		{ ...OPENCODE_GO_PROVIDER_CONFIG, usageApi: undefined },
+		auth,
+		signal,
+		preferredModel,
+	);
+	if (fallback.status === "error") {
+		const mergedError = `${apiResult.error}; fallback probe: ${fallback.errorMessage ?? fallback.error ?? "failed"}`;
+		fallback.errorMessage = mergedError;
+		fallback.error = mergedError;
 	}
-
-	const modelCheck = await checkSubscriptionProviderUsage(ctx, OPENCODE_GO_PROVIDER_CONFIG, auth, signal, preferredModel);
-	return { ...modelCheck, ...quotaFields(quota), quotaError: quota.error };
+	return fallback;
 }

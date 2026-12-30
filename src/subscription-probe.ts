@@ -42,6 +42,8 @@ export interface SubscriptionUsageApiConfig {
 	parse: (payload: unknown) => UsageApiWindows | undefined;
 	/** Optional plan/tier label extracted from the same payload. */
 	plan?: (payload: unknown) => string | undefined;
+	/** Optional explicit rate-limited flag extracted from the same payload. */
+	rateLimited?: (payload: unknown) => boolean;
 	/** Authorization format for this endpoint; defaults to Bearer. */
 	authHeader?: "bearer" | "raw";
 }
@@ -247,7 +249,7 @@ export function parseSubscriptionUsageHeaders(
 
 export type SubscriptionUsageApiResult =
 	| { success: true; usage: SubscriptionUsage }
-	| { success: false; error: string };
+	| { success: false; error: string; status?: number };
 
 /**
  * Read a provider's dedicated quota endpoint (no model request, no usage billing).
@@ -271,7 +273,7 @@ export async function checkSubscriptionUsageApi(
 		}, signal);
 
 		if (!response.ok) {
-			return { success: false, error: `${config.label} usage API: ${await readErrorDetail(response, signal)}` };
+			return { success: false, status: response.status, error: `${config.label} usage API: ${await readErrorDetail(response, signal)}` };
 		}
 		if (!response.body) {
 			return { success: false, error: `${config.label} usage API: empty response` };
@@ -283,8 +285,9 @@ export async function checkSubscriptionUsageApi(
 			return { success: false, error: `${config.label} usage API: no usage windows` };
 		}
 
-		const exhausted = [windows.rolling, windows.weekly, windows.monthly]
-			.some((window) => (window?.usedPercent ?? 0) >= 100 || (window?.remainingPercent ?? 100) <= 0);
+		const exhausted = Boolean(config.usageApi.rateLimited?.(payload))
+			|| [windows.rolling, windows.weekly, windows.monthly]
+				.some((window) => (window?.usedPercent ?? 0) >= 100 || (window?.remainingPercent ?? 100) <= 0);
 		const plan = config.usageApi.plan?.(payload);
 		return {
 			success: true,

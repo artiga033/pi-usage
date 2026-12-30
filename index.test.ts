@@ -31,16 +31,13 @@ import {
 	retryResetFields,
 } from "./src/headers.ts";
 import {
-	configPathCandidates,
-	dedupe,
 	extractAccountId,
-	getOpenCodeGoQuotaConfig,
+	OPENCODE_GO_USAGE_URL,
 	parseBoolValue,
 	parseEnvBool,
 	parseEnvInt,
 	readJsonObject,
 	resolveConfigValue,
-	validatePrivateConfigFile,
 	widgetSettingFromConfig,
 } from "./src/config.ts";
 import {
@@ -89,12 +86,13 @@ import {
 	parseCopilotUsageHeaders,
 } from "./src/copilot.ts";
 import {
+	checkOpenCodeGoUsage,
 	getOpenCodeGoQuotaHeaderWindows,
 	hasCompleteGoQuotaData,
 	hasOpenCodeGoQuotaHeaders,
-	parseOpenCodeGoDashboardUsage,
+	isOpenCodeGoUsageRateLimited,
 	parseOpenCodeGoUsageHeaders,
-	parseOpenCodeGoUsageWindow,
+	parseOpenCodeGoUsagePayload,
 	reconcileOpenCodeGoRefresh,
 } from "./src/opencode-go.ts";
 import { resolveProbeEndpoint } from "./src/probe.ts";
@@ -777,26 +775,6 @@ describe("clampPercent", () => {
 	});
 });
 
-// ───────── dedupe ─────────
-
-describe("dedupe", () => {
-	it("removes duplicates while preserving order", () => {
-		assert.deepEqual(dedupe(["a", "b", "a", "c", "b"]), ["a", "b", "c"]);
-	});
-
-	it("filters empty strings", () => {
-		assert.deepEqual(dedupe(["a", "", "b", ""]), ["a", "b"]);
-	});
-
-	it("returns empty for empty input", () => {
-		assert.deepEqual(dedupe([]), []);
-	});
-
-	it("handles no duplicates", () => {
-		assert.deepEqual(dedupe(["a", "b", "c"]), ["a", "b", "c"]);
-	});
-});
-
 // ───────── usageColor ─────────
 
 describe("usageColor", () => {
@@ -1055,7 +1033,7 @@ describe("resolveConfigValue", () => {
 
 describe("passive parser contract", () => {
 	const providers = [
-		{ name: "Codex", parse: (headers: Record<string, string>, status: number) => parseCodexUsageHeaders(headers, status), header: "x-codex-primary-used-percent", bareRecovery: false },
+		{ name: "Codex", parse: (headers: Record<string, string>, status: number, _modelId?: string) => parseCodexUsageHeaders(headers, status), header: "x-codex-primary-used-percent", bareRecovery: false },
 		{ name: "Anthropic", parse: parseAnthropicUsageHeaders, header: "anthropic-ratelimit-unified-5h-utilization", bareRecovery: true },
 		{ name: "Copilot", parse: parseCopilotUsageHeaders, header: "x-ratelimit-remaining", bareRecovery: true },
 		{ name: "Go", parse: parseOpenCodeGoUsageHeaders, header: "x-opencode-go-rolling-used-percent", bareRecovery: true },
@@ -1792,20 +1770,6 @@ describe("parseOpenCodeGoUsageHeaders", () => {
 		assert.equal(usage.errorMessage, undefined);
 	});
 
-	it("preserves a dashboard quota error on plain availability headers", () => {
-		const usage = parseOpenCodeGoUsageHeaders({}, 200, "glm-5.1", makeGoUsage({ quotaError: "boom" }))?.usage;
-		assert.ok(usage);
-		assert.equal(usage.quotaError, "boom");
-	});
-
-	it("clears a stale quota error when fresh quota headers arrive", () => {
-		const usage = parseOpenCodeGoUsageHeaders({
-			"x-opencode-go-rolling-used-percent": "25",
-		}, 200, "glm-5.1", makeGoUsage({ quotaError: "boom" }))?.usage;
-		assert.ok(usage);
-		assert.equal(usage.quotaError, undefined);
-	});
-
 	it("distinguishes real Go signal from bare successful responses", () => {
 		assert.equal(parseOpenCodeGoUsageHeaders({ "x-opencode-go-rolling-used-percent": "25" }, 200)?.hasSignal, true);
 		assert.equal(parseOpenCodeGoUsageHeaders({}, 429)?.hasSignal, true);
@@ -2370,14 +2334,6 @@ describe("renderGoWindows", () => {
 		assert.match(joined, /3\/10/);
 	});
 
-	it("renders quotaError line", () => {
-		const go = makeGoUsage({ quotaError: "Dashboard parse error", workingModel: "glm-5.1" });
-		const result = renderGoWindows(go, identity, false);
-		const joined = result.join("\n");
-		assert.match(joined, /Dashboard parse error/);
-		assert.match(joined, /glm-5\.1/);
-	});
-
 	it("renders with color when useColor=true", () => {
 		const go = makeGoUsage({ rolling: { usedPercent: 50, remainingPercent: 50, resetAfterSeconds: 3600 } });
 		const colorFmt = (color: string, text: string) => `[${color}:${text}]`;
@@ -2554,91 +2510,6 @@ describe("buildStartupUsageMessage", () => {
 	});
 });
 
-// ───────── configPathCandidates ─────────
-
-describe("configPathCandidates", () => {
-	afterEach(() => {
-		delete process.env.OPENCODE_GO_QUOTA_CONFIG;
-		delete process.env.XDG_CONFIG_HOME;
-	});
-
-	it("includes explicit env var path", () => {
-		process.env.OPENCODE_GO_QUOTA_CONFIG = "/custom/path/opencode-go.json";
-		const result = configPathCandidates("opencode-go.json");
-		assert.ok(result.includes("/custom/path/opencode-go.json"));
-	});
-
-	it("includes XDG_CONFIG_HOME path", () => {
-		process.env.XDG_CONFIG_HOME = "/xdg/config";
-		const result = configPathCandidates("opencode-go.json");
-		assert.ok(result.includes("/xdg/config/opencode/opencode-go.json"));
-	});
-
-	it("includes ~/.config path", () => {
-		const result = configPathCandidates("opencode-go.json");
-		assert.ok(result.some(p => p.includes("/.config/opencode/opencode-go.json")));
-	});
-
-	it("deduplicates paths", () => {
-		process.env.OPENCODE_GO_QUOTA_CONFIG = "/some/dup.json";
-		process.env.XDG_CONFIG_HOME = "/some";
-		const result = configPathCandidates("dup.json");
-		const dups = result.filter(p => p === "/some/dup.json");
-		assert.equal(dups.length, 1);
-	});
-
-	it("returns non-empty list", () => {
-		const result = configPathCandidates("test.json");
-		assert.ok(result.length > 0);
-	});
-});
-
-// ───────── getOpenCodeGoQuotaConfig ─────────
-
-describe("getOpenCodeGoQuotaConfig", () => {
-	afterEach(() => {
-		delete process.env.OPENCODE_GO_WORKSPACE_ID;
-		delete process.env.OPENCODE_GO_AUTH_COOKIE;
-	});
-
-	it("returns config from env vars", () => {
-		process.env.OPENCODE_GO_WORKSPACE_ID = "ws-123";
-		process.env.OPENCODE_GO_AUTH_COOKIE = "cookie-value";
-		const result = getOpenCodeGoQuotaConfig();
-		assert.equal(result.config?.workspaceId, "ws-123");
-		assert.equal(result.config?.authCookie, "cookie-value");
-		assert.equal(result.config?.source, "env");
-	});
-
-	it("returns error when only one env var set", () => {
-		process.env.OPENCODE_GO_WORKSPACE_ID = "ws-123";
-		const result = getOpenCodeGoQuotaConfig();
-		assert.ok(result.error!.includes("both"));
-	});
-
-	it("returns empty state when no config found", () => {
-		const result = getOpenCodeGoQuotaConfig();
-		assert.equal(result.config, undefined);
-		assert.equal(result.error, undefined);
-	});
-});
-
-// ───────── validatePrivateConfigFile ─────────
-
-describe("validatePrivateConfigFile", () => {
-	it("throws ENOENT for non-existent file", () => {
-		assert.throws(() => validatePrivateConfigFile("/nonexistent/path.json"), /ENOENT/);
-	});
-
-	it("returns undefined for valid file", () => {
-		const tmpFile = `/tmp/pi-usage-test-${Date.now()}.json`;
-		fs.writeFileSync(tmpFile, JSON.stringify({}), { mode: 0o600 });
-		const result = validatePrivateConfigFile(tmpFile);
-		assert.equal(result, undefined);
-		fs.unlinkSync(tmpFile);
-	});
-});
-
 // ───────── readJsonObject ─────────
 
 describe("readJsonObject", () => {
@@ -2696,94 +2567,158 @@ describe("widgetSettingFromConfig", () => {
 	});
 });
 
-// ───────── parseOpenCodeGoUsageWindow ─────────
+// ───────── parseOpenCodeGoUsagePayload ─────────
 
-describe("parseOpenCodeGoUsageWindow", () => {
-	it("parses rolling usage from HTML", () => {
-		const html = "<script>rollingUsage:$R[42]={usagePercent:35.5,resetInSec:7200}</script>";
-		const result = parseOpenCodeGoUsageWindow(html, "rolling");
-		assert.ok(result !== undefined);
-		assert.equal(result!.usedPercent, 35.5);
-		assert.equal(result!.remainingPercent, 64.5);
+describe("parseOpenCodeGoUsagePayload", () => {
+	const samplePayload = {
+		usage: {
+			rolling: { status: "ok", percent: 30, resetsAt: "2026-11-21T15:00:00.000Z" },
+			weekly: { status: "rate-limited", percent: 100, resetsAt: "2026-11-23T00:00:00.000Z" },
+			monthly: { status: "ok", percent: 50, resetsAt: "2026-12-01T00:00:00.000Z" },
+		},
+	};
+
+	it("parses all three windows from usage API response", () => {
+		const result = parseOpenCodeGoUsagePayload(samplePayload);
+		assert.ok(result);
+		assert.equal(result.rolling?.usedPercent, 30);
+		assert.equal(result.rolling?.remainingPercent, 70);
+		assert.equal(result.rolling?.resetAt, Math.round(Date.parse("2026-11-21T15:00:00.000Z") / 1000));
+		assert.equal(result.weekly?.usedPercent, 100);
+		assert.equal(result.weekly?.remainingPercent, 0);
+		assert.equal(result.monthly?.usedPercent, 50);
+		assert.equal(result.monthly?.remainingPercent, 50);
+		assert.equal(isOpenCodeGoUsageRateLimited(samplePayload), true);
 	});
 
-	it("parses weekly usage", () => {
-		const html = "<script>weeklyUsage:$R[0]={usagePercent:80,resetInSec:604800}</script>";
-		const result = parseOpenCodeGoUsageWindow(html, "weekly");
-		assert.ok(result !== undefined);
-		assert.equal(result!.usedPercent, 80);
+	it("parses partial data and clamps percent", () => {
+		const payload = {
+			usage: {
+				weekly: { status: "ok", percent: 150 },
+				monthly: { status: "ok", percent: 60 },
+			},
+		};
+		const result = parseOpenCodeGoUsagePayload(payload);
+		assert.ok(result);
+		assert.equal(result.rolling, undefined);
+		assert.equal(result.weekly?.usedPercent, 100);
+		assert.equal(result.weekly?.remainingPercent, 0);
+		assert.equal(result.weekly?.resetAt, undefined);
+		assert.equal(result.monthly?.usedPercent, 60);
+		assert.equal(isOpenCodeGoUsageRateLimited(payload), false);
 	});
 
-	it("parses monthly usage", () => {
-		const html = "<script>monthlyUsage:$R[1]={usagePercent:50,resetInSec:2592000}</script>";
-		const result = parseOpenCodeGoUsageWindow(html, "monthly");
-		assert.ok(result !== undefined);
-		assert.equal(result!.usedPercent, 50);
-	});
-
-	it("returns undefined for missing window", () => {
-		const html = "<script>otherData: true</script>";
-		assert.equal(parseOpenCodeGoUsageWindow(html, "rolling"), undefined);
-	});
-
-	it("returns undefined for missing usagePercent", () => {
-		const html = "<script>rollingUsage:$R[0]={resetInSec:3600}</script>";
-		assert.equal(parseOpenCodeGoUsageWindow(html, "rolling"), undefined);
-	});
-
-	it("clamps usage percent", () => {
-		const html = "<script>rollingUsage:$R[0]={usagePercent:150,resetInSec:3600}</script>";
-		const result = parseOpenCodeGoUsageWindow(html, "rolling");
-		assert.ok(result !== undefined);
-		assert.equal(result!.usedPercent, 100);
-	});
-
-	it("handles missing resetInSec with zero", () => {
-		const html = "<script>rollingUsage:$R[0]={usagePercent:30}</script>";
-		const result = parseOpenCodeGoUsageWindow(html, "rolling");
-		assert.ok(result !== undefined);
-		assert.equal(result!.usedPercent, 30);
-		assert.equal(result!.resetAfterSeconds, 0);
+	it("returns undefined for missing or unusable usage object", () => {
+		assert.equal(parseOpenCodeGoUsagePayload(null), undefined);
+		assert.equal(parseOpenCodeGoUsagePayload({}), undefined);
+		assert.equal(parseOpenCodeGoUsagePayload({ usage: {} }), undefined);
+		assert.equal(parseOpenCodeGoUsagePayload({ usage: { rolling: { status: "ok" } } }), undefined);
+		assert.equal(parseOpenCodeGoUsagePayload({ usage: { rolling: { status: "ok", percent: "bad" } } }), undefined);
 	});
 });
 
-// ───────── parseOpenCodeGoDashboardUsage ─────────
+// ───────── checkOpenCodeGoUsage ─────────
 
-describe("parseOpenCodeGoDashboardUsage", () => {
-	it("parses all three windows from full dashboard", () => {
-		const html = [
-			"<html><body><script>",
-			"var data = {};",
-			"rollingUsage:$R[0]={usagePercent:20,resetInSec:3600}",
-			"weeklyUsage:$R[0]={usagePercent:50,resetInSec:604800}",
-			"monthlyUsage:$R[0]={usagePercent:75,resetInSec:2592000}",
-			"</script></body></html>",
-		].join("\n");
-		const result = parseOpenCodeGoDashboardUsage(html);
-		assert.equal(result.error, undefined);
-		assert.equal(result.rolling?.usedPercent, 20);
-		assert.equal(result.weekly?.usedPercent, 50);
-		assert.equal(result.monthly?.usedPercent, 75);
+describe("checkOpenCodeGoUsage", () => {
+	const realFetch = globalThis.fetch;
+	const emptyCtx = {
+		modelRegistry: { find: () => undefined, getProvider: () => undefined },
+	} as unknown as Pick<UsageContext, "modelRegistry">;
+
+	afterEach(() => {
+		globalThis.fetch = realFetch;
 	});
 
-	it("parses partial data (only weekly and monthly)", () => {
-		const html = [
-			"<script>",
-			"weeklyUsage:$R[0]={usagePercent:30,resetInSec:604800}",
-			"monthlyUsage:$R[0]={usagePercent:60,resetInSec:2592000}",
-			"</script>",
-		].join("\n");
-		const result = parseOpenCodeGoDashboardUsage(html);
-		assert.equal(result.rolling, undefined);
-		assert.equal(result.weekly?.usedPercent, 30);
-		assert.equal(result.monthly?.usedPercent, 60);
+	it("returns no_key when auth is missing", async () => {
+		const usage = await checkOpenCodeGoUsage(emptyCtx, undefined);
+		assert.equal(usage.status, "no_key");
+		assert.equal(usage.available, false);
 	});
 
-	it("returns error for unrecognized structure", () => {
-		const html = "<html><body>Not a dashboard page</body></html>";
-		const result = parseOpenCodeGoDashboardUsage(html);
-		assert.ok(result.error!.includes("not recognized"));
-		assert.equal(result.rolling, undefined);
+	it("uses the official usage API without making a model probe", async () => {
+		const seen: Array<{ url: string; auth: string | null }> = [];
+		globalThis.fetch = async (url, init) => {
+			const headers = new Headers(init?.headers);
+			seen.push({ url: String(url), auth: headers.get("authorization") });
+			return Response.json({
+				usage: {
+					rolling: { status: "ok", percent: 30, resetsAt: "2026-11-21T15:00:00.000Z" },
+					weekly: { status: "ok", percent: 20, resetsAt: "2026-11-23T00:00:00.000Z" },
+					monthly: { status: "ok", percent: 50, resetsAt: "2026-12-01T00:00:00.000Z" },
+				},
+			});
+		};
+
+		const usage = await checkOpenCodeGoUsage(emptyCtx, { apiKey: "oc_sk_test", baseUrl: "https://opencode.ai/zen/go/v1" });
+		assert.deepEqual(seen, [{ url: OPENCODE_GO_USAGE_URL, auth: "Bearer oc_sk_test" }]);
+		assert.equal(usage.status, "available");
+		assert.equal(usage.available, true);
+		assert.equal(usage.source, "usage_api");
+		assert.equal(usage.quotaSource, "usage api");
+		assert.equal(usage.rolling?.usedPercent, 30);
+		assert.equal(usage.weekly?.usedPercent, 20);
+		assert.equal(usage.monthly?.usedPercent, 50);
+	});
+
+	it("marks rate_limited when API reports status rate-limited even below 100%", async () => {
+		globalThis.fetch = async () => Response.json({
+			usage: {
+				rolling: { status: "rate-limited", percent: 99, resetsAt: "2026-11-21T15:00:00.000Z" },
+			},
+		});
+
+		const usage = await checkOpenCodeGoUsage(emptyCtx, { apiKey: "oc_sk_test", baseUrl: "https://opencode.ai/zen/go/v1" });
+		assert.equal(usage.status, "rate_limited");
+		assert.equal(usage.available, false);
+		assert.equal(usage.rolling?.usedPercent, 99);
+	});
+
+	it("stops without probing on HTTP 401 and 403", async () => {
+		for (const status of [401, 403]) {
+			const urls: string[] = [];
+			globalThis.fetch = async (url) => {
+				urls.push(String(url));
+				return Response.json(
+					{ type: "error", error: { type: "EntitlementError", message: "OpenCode Go subscription required." } },
+					{ status },
+				);
+			};
+
+			const usage = await checkOpenCodeGoUsage(emptyCtx, { apiKey: "oc_sk_test", baseUrl: "https://opencode.ai/zen/go/v1" });
+			assert.deepEqual(urls, [OPENCODE_GO_USAGE_URL]);
+			assert.equal(usage.status, "error");
+			assert.equal(usage.source, "usage_api");
+			assert.match(usage.error ?? "", new RegExp(`${status}|subscription required`, "i"));
+		}
+	});
+
+	it("falls back to model probe on HTTP 500", async () => {
+		const urls: string[] = [];
+		globalThis.fetch = async (url) => {
+			urls.push(String(url));
+			if (String(url) === OPENCODE_GO_USAGE_URL) {
+				return new Response("upstream error", { status: 500 });
+			}
+			return new Response(null, { status: 200 });
+		};
+
+		const usage = await checkOpenCodeGoUsage(emptyCtx, { apiKey: "oc_sk_test", baseUrl: "https://opencode.ai/zen/go/v1" });
+		assert.equal(urls[0], OPENCODE_GO_USAGE_URL);
+		assert.ok(urls.length === 2);
+		assert.equal(usage.status, "available");
+	});
+
+	it("refuses to send a custom-origin key to the official usage API", async () => {
+		const urls: string[] = [];
+		globalThis.fetch = async (url) => {
+			urls.push(String(url));
+			return Response.json({ usage: { rolling: { status: "ok", percent: 1 } } });
+		};
+
+		const usage = await checkOpenCodeGoUsage(emptyCtx, { apiKey: "custom-key", baseUrl: "https://proxy.example.com/v1" });
+		assert.equal(urls.includes(OPENCODE_GO_USAGE_URL), false);
+		assert.equal(usage.status, "error");
+		assert.match(usage.error ?? "", /origin|proxy\.example\.com/i);
 	});
 });
 

@@ -11,8 +11,7 @@
  *   Codex:        Uses OAuth token from pi's auth.json (same as openai-codex provider)
  *   Anthropic:    Uses OAuth token/API key from pi's auth.json or env
  *   Copilot:      Uses OAuth token from pi's auth.json (same as github-copilot provider)
- *   OpenCode Go:  Uses OPENCODE_API_KEY for model probes, plus optional
- *                 OPENCODE_GO_WORKSPACE_ID + OPENCODE_GO_AUTH_COOKIE for quota
+ *   OpenCode Go:  Uses resolved pi auth / OPENCODE_API_KEY for the official usage API
  *   OpenCode Zen / compatible providers: Uses API keys from auth.json/env
  *   OpenRouter:   Uses resolved pi auth for daily spend, key budgets, and account credits
  *   DeepSeek:     Uses resolved pi auth for read-only account balance accounting
@@ -37,7 +36,6 @@ import {
 	UI_REFRESH_SECONDS,
 	USAGE_WIDGET_FLAG,
 	WIDGET_ID,
-	getOpenCodeGoQuotaConfig,
 	readUsageWidgetSetting,
 } from "./src/config.ts";
 import { checkOpenRouterUsage, getOpenRouterAuth, OPENROUTER_PROVIDER } from "./src/openrouter.ts";
@@ -179,10 +177,6 @@ const COPILOT_REFRESH_FIELDS = [
 const SUBSCRIPTION_REFRESH_FIELDS = [
 	"plan", "rolling", "weekly", "monthly", "quotaSource", "checkedModels", "totalModels",
 ] as const satisfies readonly (keyof SubscriptionUsage)[];
-
-const GO_REFRESH_FIELDS = [
-	...SUBSCRIPTION_REFRESH_FIELDS, "quotaError",
-] as const satisfies readonly (keyof OpenCodeGoUsage)[];
 
 function codexRefreshIsAuthoritative(result: CodexUsage): boolean {
 	return result.error === undefined || result.rateLimited;
@@ -522,23 +516,22 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			// Check OpenCode Go; passive model headers can defer probes, but dashboard quota still needs proactive fetches.
-			const goQuotaState = getOpenCodeGoQuotaConfig();
+			// Check OpenCode Go; passive quota headers can defer auto checks when all windows are fresh.
 			const skipGoCheck = trigger === "auto"
 				&& passiveUpdateIsFresh(OPENCODE_GO_PROVIDER)
 				&& !subscriptionHasExpiredWindows(goUsage)
-				&& (!goQuotaState.config || goQuotaUpdateIsFresh())
-				&& !goQuotaState.error;
+				&& goQuotaUpdateIsFresh();
 			if (!skipGoCheck) {
 				runCheck(
 					OPENCODE_GO_PROVIDER,
 					async (providerSignal) => {
 						const goAuth = await getOpenCodeAuth(ctx);
-						if (providerSignal.aborted || (!goAuth && !goQuotaState.config && !goQuotaState.error)) return undefined;
-						return checkOpenCodeGoUsage(ctx, goAuth, goQuotaState, providerSignal, preferredFor(OPENCODE_GO_PROVIDER));
+						return goAuth && !providerSignal.aborted
+							? checkOpenCodeGoUsage(ctx, goAuth, providerSignal, preferredFor(OPENCODE_GO_PROVIDER))
+							: undefined;
 					},
 					() => goUsage,
-					GO_REFRESH_FIELDS,
+					SUBSCRIPTION_REFRESH_FIELDS,
 					(result) => { goUsage = normalizeSubscriptionResetTimes(result); },
 					probeRefreshIsAuthoritative,
 					reconcileOpenCodeGoRefresh,

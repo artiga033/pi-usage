@@ -6,10 +6,10 @@ import { setImmediate } from "node:timers/promises";
 import { checkAnthropicUsageFromUsageApi } from "./src/anthropic.ts";
 import { checkCodexUsageFromUsageApi } from "./src/codex.ts";
 import { checkCopilotUsage } from "./src/copilot.ts";
-import { CHECK_TIMEOUT_MS, MAX_BODY_BYTES } from "./src/config.ts";
+import { CHECK_TIMEOUT_MS, MAX_BODY_BYTES, OPENCODE_GO_USAGE_URL } from "./src/config.ts";
 import { readErrorMessage } from "./src/http.ts";
 import { parseKimiUsagePayload } from "./src/kimi.ts";
-import { checkOpenCodeGoUsage } from "./src/opencode-go.ts";
+import { isOpenCodeGoUsageRateLimited, parseOpenCodeGoUsagePayload } from "./src/opencode-go.ts";
 import { checkSubscriptionUsageApi } from "./src/subscription-probe.ts";
 import { parseZaiUsagePayload } from "./src/zai.ts";
 import type { UsageContext } from "./src/types.ts";
@@ -26,6 +26,15 @@ const zaiConfig = {
 	usageApi: { url: "https://api.z.ai/api/monitor/usage/quota/limit", parse: parseZaiUsagePayload, authHeader: "raw" as const },
 };
 const zaiAuth = { apiKey: "test-key", baseUrl: "https://api.z.ai/api/coding/paas/v4" };
+const goConfig = {
+	provider: "opencode-go", label: "OpenCode Go", shortLabel: "Go",
+	usageApi: {
+		url: OPENCODE_GO_USAGE_URL,
+		parse: parseOpenCodeGoUsagePayload,
+		rateLimited: isOpenCodeGoUsageRateLimited,
+	},
+};
+const goAuth = { apiKey: "test-key", baseUrl: "https://opencode.ai/zen/go/v1" };
 
 interface Endpoint {
 	name: string;
@@ -49,17 +58,13 @@ const jsonEndpoints: Endpoint[] = [
 		name: "Z.AI", body: JSON.stringify({ data: { limits: [{ type: "TOKENS_LIMIT", percentage: 12 }] } }),
 		check: (signal) => checkSubscriptionUsageApi(zaiConfig, zaiAuth, signal),
 	},
-];
-const endpoints: Endpoint[] = [...jsonEndpoints, {
-	name: "OpenCode Go",
-	body: "rollingUsage:$R[1]={usagePercent:12,resetInSec:60}",
-	check: async (signal) => {
-		const usage = await checkOpenCodeGoUsage(ctx, undefined, {
-			config: { workspaceId: "test-workspace", authCookie: "test-cookie", source: "test" },
-		}, signal);
-		return { success: usage.available, error: usage.error ?? usage.quotaError };
+	{
+		name: "OpenCode Go",
+		body: JSON.stringify({ usage: { rolling: { status: "ok", percent: 12, resetsAt: "2026-11-21T15:00:00.000Z" } } }),
+		check: (signal) => checkSubscriptionUsageApi(goConfig, goAuth, signal),
 	},
-}];
+];
+const endpoints: Endpoint[] = jsonEndpoints;
 
 for (const endpoint of endpoints) {
 	describe(`${endpoint.name} endpoint contract`, () => {
@@ -179,6 +184,8 @@ describe("quota field validation", () => {
 			assert.equal((await jsonEndpoints[1].check()).success, false);
 			globalThis.fetch = async () => Response.json({ usage: { limit: 100, used: value } });
 			assert.equal((await jsonEndpoints[2].check()).success, false);
+			globalThis.fetch = async () => Response.json({ usage: { rolling: { status: "ok", percent: value } } });
+			assert.equal((await jsonEndpoints[4].check()).success, false);
 		});
 	}
 	for (const value of [0, "0", 12, "12"]) {
@@ -189,6 +196,8 @@ describe("quota field validation", () => {
 			assert.equal((await jsonEndpoints[1].check()).success, true);
 			globalThis.fetch = async () => Response.json({ usage: { limit: 100, used: value } });
 			assert.equal((await jsonEndpoints[2].check()).success, true);
+			globalThis.fetch = async () => Response.json({ usage: { rolling: { status: "ok", percent: value } } });
+			assert.equal((await jsonEndpoints[4].check()).success, true);
 		});
 	}
 
@@ -227,6 +236,25 @@ describe("quota field validation", () => {
 		}
 		assert.equal(parseKimiUsagePayload({ usage: { resetTime: "2030-01-01T00:00:00Z" } }), undefined);
 		assert.equal(parseKimiUsagePayload({ usage: { limit: 100, used: 12, resetTime: {} } })?.weekly?.resetAt, undefined);
+	});
+
+	it("ignores malformed OpenCode Go windows and marks rate-limited status", async () => {
+		assert.equal(parseOpenCodeGoUsagePayload({ usage: { rolling: null, weekly: {}, monthly: { percent: "bad" } } }), undefined);
+		globalThis.fetch = async () => Response.json({
+			usage: {
+				rolling: { status: "rate-limited", percent: 99, resetsAt: "2030-01-01T00:00:00.000Z" },
+				weekly: { status: "ok", percent: null },
+				monthly: { status: "ok", percent: 50, resetsAt: {} },
+			},
+		});
+		const result = await checkSubscriptionUsageApi(goConfig, goAuth);
+		assert.ok(result.success);
+		assert.equal(result.usage.available, false);
+		assert.equal(result.usage.status, "rate_limited");
+		assert.equal(result.usage.rolling?.usedPercent, 99);
+		assert.equal(result.usage.weekly, undefined);
+		assert.equal(result.usage.monthly?.usedPercent, 50);
+		assert.equal(result.usage.monthly?.resetAt, undefined);
 	});
 });
 
