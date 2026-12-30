@@ -258,9 +258,7 @@ export function renderSubscriptionWindows(subscription: SubscriptionUsage, fmt: 
 // ───────── Rendering: Go Windows ─────────
 
 export function renderGoWindows(go: OpenCodeGoUsage, fmt: Fmt, useColor: boolean): string[] {
-	const lines = renderSubscriptionWindows(go, fmt, useColor);
-	if (go.quotaError) lines.push(`  ${fmt("dim", `quota: ${sanitizeDisplayText(go.quotaError, 80)}`)}`);
-	return lines;
+	return renderSubscriptionWindows(go, fmt, useColor);
 }
 
 // ───────── OpenRouter Accounting ─────────

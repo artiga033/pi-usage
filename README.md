@@ -14,7 +14,7 @@ Compared with [timm-u/pi-usage](https://github.com/timm-u/pi-usage), this fork a
 
 ### Security Changes
 
-- Private OpenCode Go quota config enforcement on POSIX systems (`0600`) before reading browser auth cookies.
+- Uses OpenCode Go's official usage API (`GET https://opencode.ai/inference/go/v1/usage`) instead of scraping browser auth cookies from the dashboard.
 - Authentication and model discovery through pi v0.85's session-owned model registry, including provider-managed OAuth refresh and effective custom-provider base URLs.
 - Provider credentials are bound to their resolved HTTP origin; proactive checks reject cross-origin endpoints and all authenticated checks reject redirects.
 - No active model probing at all: usage is read only from free read-only quota/balance endpoints and from response headers of your normal messages, so the monitor never consumes tokens or quota.
@@ -52,12 +52,11 @@ When pi starts up, **pi-usage** automatically:
    - Generic request rate-limit percentages when GitHub exposes `x-ratelimit-*` headers
    - Premium-request quota percentages if GitHub exposes Copilot quota headers in the future
 
-4. **OpenCode Go** — Reads the free dashboard quota when configured. It shows:
-   - **Rolling, weekly, and monthly usage percentages** from the OpenCode Go dashboard, when configured
-   - Reset times for all dashboard quota windows
+4. **OpenCode Go** — Calls the official OpenCode Go usage endpoint (`GET https://opencode.ai/inference/go/v1/usage`) using the same API key pi uses. No model request is made. It shows:
+   - **Rolling, weekly, and monthly usage percentages** from the OpenCode Go usage API
+   - Reset times for all quota windows
    - Whether Go models are **available** or **rate limited**
-   - Which specific model is working
-   - Error details if credits are exhausted
+   - Auth/entitlement errors (e.g., HTTP 401/403 when the key is invalid or lacks an active Go subscription)
 
 5. **OpenCode Zen and compatible subscriptions** — Supports OpenCode Zen (`opencode`), Kimi Coding, Z.AI, Z.AI Coding CN, Xiaomi Token Plan regions, and Qwen Token Plan regional/individual providers when their API keys are configured. Kimi Coding reads its dedicated usage endpoint, showing **5-hour rolling and weekly quota windows** without making a model request. Z.AI and Z.AI Coding CN read their quota monitor endpoint, showing **5-hour and weekly token quota windows** plus the plan tier. It shows:
    - Whether a provider's models are **available** or **rate limited**
@@ -150,45 +149,7 @@ export OPENCODE_API_KEY="your-key-here"
 }
 ```
 
-`pi-usage` checks `$PI_CODING_AGENT_DIR/auth.json` first (`opencode-go`, then `opencode`; default `~/.pi/agent/auth.json`) and falls back to `OPENCODE_API_KEY`.
-
-For the rolling, weekly, and monthly usage percentages, pi-usage can also read the OpenCode Go dashboard. This needs your OpenCode workspace id and the `auth` cookie from your browser session:
-
-```bash
-export OPENCODE_GO_WORKSPACE_ID="your-workspace-id"
-export OPENCODE_GO_AUTH_COOKIE="your-auth-cookie-value"
-```
-
-You can also store the same values in an OpenCode quota config file:
-
-```json
-{
-  "workspaceId": "your-workspace-id",
-  "authCookie": "your-auth-cookie-value"
-}
-```
-
-The config file contains a browser auth cookie. On POSIX systems, pi-usage rejects files accessible by group or others:
-
-```bash
-chmod 600 ~/.config/opencode/opencode-quota/opencode-go.json
-```
-
-Config file locations checked:
-
-- `OPENCODE_GO_QUOTA_CONFIG`, if set
-- `$XDG_CONFIG_HOME/opencode/opencode-quota/opencode-go.json`
-- `~/.config/opencode/opencode-quota/opencode-go.json`
-- Windows: `%APPDATA%\opencode\opencode-quota\opencode-go.json`
-- Windows: `%LOCALAPPDATA%\opencode\opencode-quota\opencode-go.json`
-- macOS: `~/Library/Application Support/opencode/opencode-quota/opencode-go.json`
-
-To find the values:
-
-- `workspaceId` is the id in `https://opencode.ai/workspace/<workspaceId>/go`
-- `authCookie` is the value of the `auth` cookie for `opencode.ai` in your browser devtools
-
-The cookie is sensitive. Prefer environment variables or a `0600` local config file; do not commit it.
+`pi-usage` checks `$PI_CODING_AGENT_DIR/auth.json` first (`opencode-go`, then `opencode`; default `~/.pi/agent/auth.json`) and falls back to `OPENCODE_API_KEY`. The same key is used to read rolling, weekly, and monthly quota percentages from `GET https://opencode.ai/inference/go/v1/usage` — no workspace id or browser cookies are required.
 
 ### OpenCode Zen and compatible subscription providers
 
@@ -385,11 +346,11 @@ During normal Copilot model use, successful responses passively mark Copilot as 
 
 ### OpenCode Go
 
-OpenCode Go does not currently expose a public usage/balance API. pi-usage scrapes the authenticated dashboard page at `https://opencode.ai/workspace/<workspaceId>/go` and parses the embedded `rollingUsage`, `weeklyUsage`, and `monthlyUsage` quota data when `OPENCODE_GO_WORKSPACE_ID` and `OPENCODE_GO_AUTH_COOKIE` are configured.
+pi-usage calls OpenCode Go's official usage endpoint (`GET https://opencode.ai/inference/go/v1/usage`) using the same Bearer API key resolved for `opencode-go` (or shared from `opencode`). The response reports `rolling` (5-hour), `weekly`, and `monthly` meters with `status` (`ok` or `rate-limited`), `percent` (0–100 used), and ISO 8601 `resetsAt`.
 
-If the dashboard scrape is not configured, no active check runs and OpenCode Go status updates only from passive response headers. If it is configured but fails, the fetch/parse error is shown alongside passive data; no model request is made as a fallback.
+If the usage API fails (for example, HTTP `401` for an invalid key or HTTP `403` when the workspace lacks an active Go subscription), pi-usage reports that error directly; no model request is made as a fallback.
 
-During normal OpenCode Go model use, successful responses passively mark the current model as available, and `429` responses mark it as rate limited. If future OpenCode Go responses expose quota headers such as `x-opencode-go-rolling-used-percent`, those are parsed and used too. Dashboard scraping remains necessary for rolling/weekly/monthly quota percentages when those headers are absent.
+During normal OpenCode Go model use, successful responses passively mark the current model as available, and `429` responses mark it as rate limited. If OpenCode Go responses expose quota headers such as `x-opencode-go-rolling-used-percent`, those are parsed and used too.
 
 ### OpenCode Zen and compatible subscription providers
 
@@ -427,7 +388,7 @@ Widget display uses pi-style extension config files:
 | `ANTHROPIC_API_KEY` | unset | Optional Anthropic API key fallback for rate-limit checks |
 | `ANTHROPIC_AUTH_TOKEN` | unset | Bearer authentication for an Anthropic gateway configured in pi; requests remain bound to its resolved origin |
 | `COPILOT_GITHUB_TOKEN` | unset | GitHub Copilot API token resolved through pi for Copilot authentication |
-| `OPENCODE_API_KEY` | unset | OpenCode API key used for OpenCode Go and OpenCode Zen shared authentication |
+| `OPENCODE_API_KEY` | unset | OpenCode API key used for OpenCode Go usage API and OpenCode Zen shared authentication |
 | `OPENROUTER_API_KEY` | unset | OpenRouter key resolved through pi for read-only accounting checks |
 | `DEEPSEEK_API_KEY` | unset | DeepSeek API key resolved through pi for read-only balance accounting |
 | `KIMI_API_KEY` | unset | Kimi Coding API key for the dedicated usage endpoint |
@@ -441,9 +402,6 @@ Widget display uses pi-style extension config files:
 | `XIAOMI_TOKEN_PLAN_SGP_API_KEY` | unset | Xiaomi Token Plan SGP API key for compatible subscription tracking |
 | `QWEN_TOKEN_PLAN_API_KEY` | unset | Qwen Token Plan international/individual API key |
 | `QWEN_TOKEN_PLAN_CN_API_KEY` | unset | Qwen Token Plan CN API key |
-| `OPENCODE_GO_WORKSPACE_ID` | unset | Workspace id from the OpenCode Go dashboard URL |
-| `OPENCODE_GO_AUTH_COOKIE` | unset | Browser `auth` cookie value for `opencode.ai`, used for dashboard quota scraping |
-| `OPENCODE_GO_QUOTA_CONFIG` | unset | Optional explicit path to an `opencode-go.json` quota config file |
 
 ## Development and release notes
 

@@ -7,6 +7,7 @@ import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { checkAnthropicUsage, getAnthropicAuth } from "./src/anthropic.ts";
 import { checkCodexUsage, getCodexToken } from "./src/codex.ts";
+import { checkOpenCodeGoUsage, getOpenCodeAuth } from "./src/opencode-go.ts";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 let agentDir: string;
@@ -193,5 +194,40 @@ test("an unrelated model-token override never reaches the Codex quota request", 
 	});
 	const result = await checkCodexUsage(auth.token, auth.accountId, undefined, auth.baseUrl, auth.headers);
 	assert.equal(result.source, "usage_api");
+	assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("real opencode-go usage API retains explicitly shared credentials without model headers", async (t) => {
+	const oldKey = process.env.OPENCODE_API_KEY;
+	delete process.env.OPENCODE_API_KEY;
+	t.after(() => {
+		if (oldKey === undefined) delete process.env.OPENCODE_API_KEY;
+		else process.env.OPENCODE_API_KEY = oldKey;
+	});
+	const { ctx, runtime } = await runtimeContext("opencode-go", "openai-completions", {
+		baseUrl: "https://opencode.ai/zen/go/v1", apiKey: null,
+		modelHeaders: { "X-Route": "model-route", "X-Model-Secret": "model-secret" },
+	});
+	runtime.registerProvider("opencode", {
+		baseUrl: "https://opencode.ai/zen/v1", apiKey: "shared-key", models: [],
+		headers: { Authorization: "Bearer shared-key", "X-Shared": "required", "X-Route": "shared-route" },
+	});
+	const auth = await getOpenCodeAuth(ctx);
+	assert.ok(auth);
+	assert.equal(auth.fallbackProvider, "opencode");
+	const fetch = t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
+		assert.equal(String(url), "https://opencode.ai/inference/go/v1/usage");
+		assert.equal(init.redirect, "error");
+		const headers = new Headers(init.headers);
+		assert.equal(headers.get("authorization"), "Bearer shared-key");
+		assert.equal(headers.get("x-shared"), "required");
+		assert.equal(headers.get("x-route"), "shared-route");
+		assert.equal(headers.get("x-model-secret"), null);
+		return Response.json({ usage: { rolling: { status: "ok", percent: 10 } } });
+	});
+	const usage = await checkOpenCodeGoUsage(auth);
+	assert.equal(usage.status, "available");
+	assert.equal(usage.source, "usage_api");
+	assert.equal(usage.rolling?.usedPercent, 10);
 	assert.equal(fetch.mock.callCount(), 1);
 });

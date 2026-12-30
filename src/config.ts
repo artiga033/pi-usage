@@ -1,8 +1,7 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { OpenCodeGoQuotaConfigState, UsageContext } from "./types.ts";
+import type { UsageContext } from "./types.ts";
 
 // ───────── Constants ─────────
 
@@ -16,8 +15,7 @@ export const MAX_BODY_BYTES = 512_000;
 export const OPENAI_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 export const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 export const KIMI_CODING_USAGE_URL = "https://api.kimi.com/coding/v1/usages";
-export const OPENCODE_GO_QUOTA_CONFIG_FILE = path.join("opencode-quota", "opencode-go.json");
-export const OPENCODE_GO_DASHBOARD_URL_PREFIX = "https://opencode.ai/workspace";
+export const OPENCODE_GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage";
 export const OPENAI_CODEX_PROVIDER = "openai-codex";
 export const OPENCODE_GO_PROVIDER = "opencode-go";
 export const ANTHROPIC_PROVIDER = "anthropic";
@@ -99,94 +97,6 @@ export function readUsageWidgetSetting(ctx?: UsageContext): boolean | undefined 
 		if (projectValue !== undefined) value = projectValue;
 	}
 	return value;
-}
-
-export function dedupe(list: string[]): string[] {
-	const out: string[] = [];
-	const seen = new Set<string>();
-	for (const item of list) {
-		if (!item || seen.has(item)) continue;
-		seen.add(item);
-		out.push(item);
-	}
-	return out;
-}
-
-export function configPathCandidates(fileName: string): string[] {
-	const home = os.homedir();
-	const candidates: string[] = [];
-	const explicit = process.env.OPENCODE_GO_QUOTA_CONFIG?.trim();
-	if (explicit) candidates.push(explicit);
-
-	const xdgConfig = process.env.XDG_CONFIG_HOME?.trim();
-	if (xdgConfig) candidates.push(path.join(xdgConfig, "opencode", fileName));
-	candidates.push(path.join(home, ".config", "opencode", fileName));
-
-	if (process.platform === "win32") {
-		const appData = process.env.APPDATA?.trim() || path.join(home, "AppData", "Roaming");
-		const localAppData = process.env.LOCALAPPDATA?.trim() || path.join(home, "AppData", "Local");
-		candidates.push(path.join(appData, "opencode", fileName));
-		candidates.push(path.join(localAppData, "opencode", fileName));
-	} else if (process.platform === "darwin") {
-		candidates.push(path.join(home, "Library", "Application Support", "opencode", fileName));
-	}
-
-	return dedupe(candidates);
-}
-
-export function validatePrivateConfigFile(configPath: string): string | undefined {
-	if (process.platform === "win32") return undefined;
-
-	const stats = fs.statSync(configPath);
-	if (!stats.isFile()) return `${path.basename(configPath)} must be a regular file`;
-	if ((stats.mode & 0o077) !== 0) {
-		return `${path.basename(configPath)} contains an auth cookie and must not be accessible by group or others; set mode 0600`;
-	}
-	return undefined;
-}
-
-export function getOpenCodeGoQuotaConfig(): OpenCodeGoQuotaConfigState {
-	const workspaceId = process.env.OPENCODE_GO_WORKSPACE_ID?.trim();
-	const authCookie = process.env.OPENCODE_GO_AUTH_COOKIE?.trim();
-	if (workspaceId || authCookie) {
-		if (workspaceId && authCookie) {
-			return { config: { workspaceId, authCookie, source: "env" } };
-		}
-		return {
-			error: "OpenCode Go quota env needs both OPENCODE_GO_WORKSPACE_ID and OPENCODE_GO_AUTH_COOKIE",
-		};
-	}
-
-	for (const configPath of configPathCandidates(OPENCODE_GO_QUOTA_CONFIG_FILE)) {
-		if (!fs.existsSync(configPath)) continue;
-		try {
-			const permissionError = validatePrivateConfigFile(configPath);
-			if (permissionError) return { error: permissionError };
-
-			const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
-				workspaceId?: unknown;
-				authCookie?: unknown;
-			};
-			const fileWorkspaceId = typeof parsed.workspaceId === "string" ? parsed.workspaceId.trim() : "";
-			const fileAuthCookie = typeof parsed.authCookie === "string" ? parsed.authCookie.trim() : "";
-			if (!fileWorkspaceId || !fileAuthCookie) {
-				return { error: `${path.basename(configPath)} needs workspaceId and authCookie` };
-			}
-			return {
-				config: {
-					workspaceId: fileWorkspaceId,
-					authCookie: fileAuthCookie,
-					source: configPath,
-				},
-			};
-		} catch (e: unknown) {
-			return {
-				error: `${path.basename(configPath)}: ${e instanceof Error ? e.message : String(e)}`,
-			};
-		}
-	}
-
-	return {};
 }
 
 export function extractAccountId(token: string): string | undefined {
