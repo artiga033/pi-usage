@@ -5,6 +5,7 @@ import { afterEach, describe, it, mock } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { checkAnthropicUsageFromUsageApi } from "./src/anthropic.ts";
 import { checkCodexUsageFromUsageApi } from "./src/codex.ts";
+import { checkCopilotUsageFromUsageApi } from "./src/copilot.ts";
 import { CHECK_TIMEOUT_MS, MAX_BODY_BYTES, OPENCODE_GO_USAGE_URL } from "./src/config.ts";
 import { parseKimiUsagePayload } from "./src/kimi.ts";
 import { isOpenCodeGoUsageRateLimited, parseOpenCodeGoUsagePayload } from "./src/opencode-go.ts";
@@ -53,6 +54,14 @@ const jsonEndpoints: Endpoint[] = [
 	{
 		name: "Z.AI", body: JSON.stringify({ data: { limits: [{ type: "TOKENS_LIMIT", percentage: 12 }] } }),
 		check: (signal) => checkSubscriptionUsageApi(zaiConfig, zaiAuth, signal),
+	},
+	{
+		name: "Copilot",
+		body: JSON.stringify({ quota_reset_date_utc: "2030-01-01T00:00:00.000Z", quota_snapshots: { premium_interactions: { entitlement: 1500, remaining: 468, credits_used: 1031, percent_remaining: 31.2 } } }),
+		check: async (signal) => {
+			const result = await checkCopilotUsageFromUsageApi("test-token", signal);
+			return result.success ? { success: true } : { success: false, error: result.error };
+		},
 	},
 	{
 		name: "OpenCode Go",
@@ -181,6 +190,8 @@ describe("quota field validation", () => {
 			globalThis.fetch = async () => Response.json({ usage: { limit: 100, used: value } });
 			assert.equal((await jsonEndpoints[2].check()).success, false);
 			globalThis.fetch = async () => Response.json({ usage: { rolling: { status: "ok", percent: value } } });
+			assert.equal((await jsonEndpoints[5].check()).success, false);
+			globalThis.fetch = async () => Response.json({ quota_snapshots: { premium_interactions: { entitlement: 100, remaining: value } } });
 			assert.equal((await jsonEndpoints[4].check()).success, false);
 		});
 	}
@@ -193,6 +204,8 @@ describe("quota field validation", () => {
 			globalThis.fetch = async () => Response.json({ usage: { limit: 100, used: value } });
 			assert.equal((await jsonEndpoints[2].check()).success, true);
 			globalThis.fetch = async () => Response.json({ usage: { rolling: { status: "ok", percent: value } } });
+			assert.equal((await jsonEndpoints[5].check()).success, true);
+			globalThis.fetch = async () => Response.json({ quota_snapshots: { premium_interactions: { entitlement: 100, remaining: value, credits_used: 0 } } });
 			assert.equal((await jsonEndpoints[4].check()).success, true);
 		});
 	}
@@ -223,6 +236,17 @@ describe("quota field validation", () => {
 		assert.equal(result.usage.fiveHour?.utilizationPercent, 12);
 		assert.equal(result.usage.fiveHour?.resetAt, undefined);
 		assert.equal(result.usage.weekly, undefined);
+	});
+
+	it("preserves a valid Copilot premium window when reset metadata is malformed", async () => {
+		globalThis.fetch = async () => Response.json({
+			quota_reset_date_utc: {},
+			quota_snapshots: { premium_interactions: { entitlement: 100, remaining: 40, credits_used: 60, percent_remaining: 40, quota_reset_at: {} } },
+		});
+		const result = await checkCopilotUsageFromUsageApi("token");
+		assert.ok(result.success);
+		assert.equal(result.usage.premiumRequests?.usedPercent, 60);
+		assert.equal(result.usage.premiumRequests?.resetAt, undefined);
 	});
 
 	it("tolerates malformed Kimi sub-windows without inventing quota data", () => {

@@ -78,8 +78,10 @@ import {
 } from "./src/anthropic.ts";
 import {
 	getCopilotBaseUrl,
+	getCopilotUsageUrl,
 	normalizeCopilotDomain,
 	parseCopilotUsageHeaders,
+	parseCopilotUsagePayload,
 } from "./src/copilot.ts";
 import {
 	checkOpenCodeGoUsage,
@@ -1316,10 +1318,74 @@ describe("parseCopilotUsageHeaders", () => {
 	});
 });
 
+describe("parseCopilotUsagePayload", () => {
+	it("parses the premium interaction quota snapshot", () => {
+		const usage = parseCopilotUsagePayload({
+			quota_reset_date_utc: "2030-01-01T00:00:00.000Z",
+			quota_snapshots: {
+				premium_interactions: {
+					has_quota: true,
+					unlimited: false,
+					entitlement: 1500,
+					remaining: 468,
+					credits_used: 1031,
+					percent_remaining: 31.2,
+					quota_reset_at: 0,
+				},
+			},
+		});
+		assert.ok(usage);
+		assert.equal(usage.source, "usage_api");
+		assert.equal(usage.status, "available");
+		assert.equal(usage.premiumRequests?.limit, 1500);
+		assert.equal(usage.premiumRequests?.remaining, 468);
+		assert.equal(usage.premiumRequests?.used, 1031);
+		assert.equal(usage.premiumRequests?.usedPercent, 68.8);
+		assert.equal(usage.premiumRequests?.remainingPercent, 31.2);
+		assert.equal(usage.premiumRequests?.resource, "premium");
+		assert.ok((usage.premiumRequests?.resetAt ?? 0) > 0);
+	});
+
+	it("marks an exhausted premium quota as credits_error", () => {
+		const usage = parseCopilotUsagePayload({
+			quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 0, credits_used: 300, percent_remaining: 0 } },
+		});
+		assert.ok(usage);
+		assert.equal(usage.available, false);
+		assert.equal(usage.status, "credits_error");
+		assert.equal(usage.premiumRequests?.usedPercent, 100);
+		assert.equal(usage.errorMessage, "Quota exhausted");
+	});
+
+	it("falls back to counts when percent_remaining is malformed or missing", () => {
+		const usage = parseCopilotUsagePayload({
+			quota_snapshots: { premium_interactions: { entitlement: 100, remaining: 75, percent_remaining: "bad" } },
+		});
+		assert.equal(usage?.premiumRequests?.usedPercent, 25);
+		assert.equal(usage?.premiumRequests?.remainingPercent, 75);
+	});
+
+	it("handles unlimited and malformed snapshots without inventing usage", () => {
+		const unlimited = parseCopilotUsagePayload({
+			quota_snapshots: { premium_interactions: { unlimited: true, entitlement: 0, remaining: 0 } },
+		});
+		assert.equal(unlimited?.premiumRequests?.usedPercent, 0);
+		assert.equal(unlimited?.premiumRequests?.remainingPercent, 100);
+		for (const payload of [null, {}, { quota_snapshots: {} }, { quota_snapshots: { premium_interactions: { has_quota: false } } }, { quota_snapshots: { premium_interactions: { entitlement: "bad" } } }]) {
+			assert.equal(parseCopilotUsagePayload(payload), undefined);
+		}
+	});
+});
+
 describe("Copilot helpers", () => {
 	it("normalizes enterprise domains", () => {
 		assert.equal(normalizeCopilotDomain("https://company.ghe.com/path"), "company.ghe.com");
 		assert.equal(normalizeCopilotDomain("company.ghe.com"), "company.ghe.com");
+	});
+
+	it("builds the usage API URL for github.com and enterprise domains", () => {
+		assert.equal(getCopilotUsageUrl(), "https://api.github.com/copilot_internal/user");
+		assert.equal(getCopilotUsageUrl("company.ghe.com"), "https://api.company.ghe.com/copilot_internal/user");
 	});
 
 	it("extracts base URL from Copilot token proxy endpoint", () => {

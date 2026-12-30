@@ -47,10 +47,10 @@ When pi starts up, **pi-usage** automatically:
    - Whether Claude is **available** or **rate limited**
    - (API-key auth has no subscription usage endpoint; its display updates only from passive response headers)
 
-3. **GitHub Copilot** — Uses the same GitHub Copilot OAuth token that pi uses. GitHub exposes no quota API to pi-usage, so Copilot data comes only from passive response headers of your normal messages. It shows:
-   - Whether Copilot models are **available** or **rate limited**
+3. **GitHub Copilot** — Calls GitHub's read-only Copilot user endpoint (`GET https://api.github.com/copilot_internal/user`) using the GitHub OAuth token from pi's auth. No model request is made. It shows:
+   - **Premium-request quota percentage** and its reset time from the usage API
+   - Whether Copilot models are **available**, **rate limited**, or **quota exhausted**
    - Generic request rate-limit percentages when GitHub exposes `x-ratelimit-*` headers
-   - Premium-request quota percentages if GitHub exposes Copilot quota headers in the future
 
 4. **OpenCode Go** — Calls the official OpenCode Go usage endpoint (`GET https://opencode.ai/inference/go/v1/usage`) using the same API key pi uses. No model request is made. It shows:
    - **Rolling, weekly, and monthly usage percentages** from the OpenCode Go usage API
@@ -127,11 +127,13 @@ Through pi, `pi-usage` also recognizes `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_API_K
 
 ### GitHub Copilot
 
-No additional setup needed if you already use pi's GitHub Copilot login. `pi-usage` resolves effective `github-copilot` authentication through pi's model registry, including provider-managed OAuth refresh and the account-specific base URL. Account metadata, including allowed models when available, is read from stored credentials.
+No additional setup needed if you already use pi's GitHub Copilot login. `pi-usage` resolves effective `github-copilot` authentication through pi's model registry, including provider-managed OAuth refresh and the account-specific base URL. Account metadata, including the enterprise domain and allowed models when available, is read from stored credentials.
+
+The proactive check calls `GET https://api.github.com/copilot_internal/user` (or `https://api.<enterprise-domain>/copilot_internal/user` for GitHub Enterprise) with the stored GitHub OAuth token. It makes **no model request** and does not draw from your Copilot quota. If the usage endpoint fails, the error is reported without any model request; status and any exposed quota headers still update passively during normal use.
 
 If you haven't set up Copilot yet, run `/login` in pi and select the GitHub Copilot provider.
 
-Pi recognizes `COPILOT_GITHUB_TOKEN`; `GITHUB_COPILOT_TOKEN` is not a supported alias. GitHub exposes no quota API to pi-usage, so Copilot status is updated only from passive response headers during normal use — no request is ever made on Copilot's behalf.
+Pi recognizes `COPILOT_GITHUB_TOKEN`; `GITHUB_COPILOT_TOKEN` is not a supported alias.
 
 ### OpenCode Go
 
@@ -332,9 +334,9 @@ For plain API-key auth there is no subscription usage endpoint, so pi-usage make
 
 ### GitHub Copilot
 
-GitHub Copilot does not currently expose a stable public quota-percentage API to pi-usage, so no active request is made for Copilot. Its status and quota windows are read from passive response headers during normal use.
+pi-usage reads the monthly premium-request quota from `https://api.github.com/copilot_internal/user` using the stored GitHub OAuth token from pi auth (`github-copilot.refresh`) with a plain `Authorization: Bearer` header. The response's `quota_snapshots.premium_interactions` supplies `entitlement` (limit), `remaining`, `credits_used` (used), `percent_remaining`, and `quota_reset_date_utc` (reset time). Enterprise logins use `https://api.<enterprise-domain>/copilot_internal/user`.
 
-It parses generic GitHub/Copilot response headers when available:
+If the usage endpoint fails, the error is reported without any model request. During normal Copilot model use, status and quota windows are also read from passive response headers when available:
 
 | Header | Description |
 |--------|-------------|
@@ -387,7 +389,7 @@ Widget display uses pi-style extension config files:
 | `ANTHROPIC_OAUTH_TOKEN` | unset | Optional Anthropic OAuth token override for Claude Pro/Max checks |
 | `ANTHROPIC_API_KEY` | unset | Optional Anthropic API key fallback for rate-limit checks |
 | `ANTHROPIC_AUTH_TOKEN` | unset | Bearer authentication for an Anthropic gateway configured in pi; requests remain bound to its resolved origin |
-| `COPILOT_GITHUB_TOKEN` | unset | GitHub Copilot API token resolved through pi for Copilot authentication |
+| `COPILOT_GITHUB_TOKEN` | unset | GitHub Copilot token resolved through pi; OAuth login supplies the read-only usage API token |
 | `OPENCODE_API_KEY` | unset | OpenCode API key used for OpenCode Go usage API and OpenCode Zen shared authentication |
 | `OPENROUTER_API_KEY` | unset | OpenRouter key resolved through pi for read-only accounting checks |
 | `DEEPSEEK_API_KEY` | unset | DeepSeek API key resolved through pi for read-only balance accounting |

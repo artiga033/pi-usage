@@ -71,6 +71,7 @@ export type AuthJson = Record<string, AuthApiKeyCredential | CodexOAuthCredentia
 
 export interface CopilotAuth {
 	token?: string;
+	oauthToken?: string;
 	headers?: ProviderHeaders;
 	source: string;
 	baseUrl: string;
@@ -95,7 +96,7 @@ export interface CopilotUsage {
 	status: GoModelStatus;
 	workingModel?: string;
 	rateLimitedModel?: string;
-	source?: "headers";
+	source?: "headers" | "usage_api";
 	requests?: CopilotRateLimitWindow;
 	premiumRequests?: CopilotRateLimitWindow;
 	retryAfterSeconds?: number;

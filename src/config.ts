@@ -14,6 +14,7 @@ export const CHECK_TIMEOUT_MS = 15_000;
 export const MAX_BODY_BYTES = 512_000;
 export const OPENAI_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 export const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+export const COPILOT_USAGE_URL = "https://api.github.com/copilot_internal/user";
 export const KIMI_CODING_USAGE_URL = "https://api.kimi.com/coding/v1/usages";
 export const OPENCODE_GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage";
 export const OPENAI_CODEX_PROVIDER = "openai-codex";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
@@ -9,7 +9,7 @@ import { getAnthropicAuth, checkAnthropicUsage } from "./src/anthropic.ts";
 import { resolveBoundProviderAuth, resolveProviderAuth } from "./src/auth.ts";
 import { getCodexToken, checkCodexUsage, checkCodexUsageFromUsageApi } from "./src/codex.ts";
 import { agentDir } from "./src/config.ts";
-import { getCopilotAuth } from "./src/copilot.ts";
+import { checkCopilotUsageFromUsageApi, getCopilotAuth } from "./src/copilot.ts";
 import { bearerToken, hasCredentialHeaders, mergeProviderHeaders, mergeRequestHeaders } from "./src/headers.ts";
 import { checkOpenRouterUsage, getOpenRouterAuth } from "./src/openrouter.ts";
 import { checkSubscriptionProviderUsage, getSubscriptionAuth } from "./src/subscription-usage.ts";
@@ -163,8 +163,51 @@ test("Copilot resolves header-only auth without making any request", async (t) =
 	const auth = await getCopilotAuth(ctx);
 	assert.equal(auth?.baseUrl, baseUrl);
 	assert.equal(auth?.headers?.["X-Gateway-Key"], "secret");
-	// Copilot has no read-only quota endpoint; passive headers are the only source.
+	// Without an OAuth refresh token, only passive headers supply Copilot data.
+	assert.equal(auth?.oauthToken, undefined);
 	assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("Copilot usage API uses the stored GitHub OAuth token without extra headers", async (t) => {
+	const authPath = join(testAgentDir, "auth.json");
+	writeFileSync(authPath, JSON.stringify({
+		"github-copilot": {
+			type: "oauth",
+			access: "tid=old;proxy-ep=proxy.individual.githubcopilot.com",
+			refresh: "ghu-refresh-token",
+			expires: 1,
+		},
+	}));
+	try {
+		const ctx = context("github-copilot", {
+			baseUrl: "https://api.individual.githubcopilot.com",
+			apiKey: "tid=old;proxy-ep=proxy.individual.githubcopilot.com",
+			headers: { Authorization: "Bearer tid=old;proxy-ep=proxy.individual.githubcopilot.com", "X-Gateway": "secret" },
+		});
+		const fetch = t.mock.method(globalThis, "fetch", async (url: Parameters<typeof globalThis.fetch>[0], init: RequestInit) => {
+			assert.equal(String(url), "https://api.github.com/copilot_internal/user");
+			assert.equal(init.redirect, "error");
+			const headers = new Headers(init.headers);
+			assert.equal(headers.get("authorization"), "Bearer ghu-refresh-token");
+			assert.equal(headers.get("copilot-integration-id"), null);
+			assert.equal(headers.get("x-gateway"), null);
+			return Response.json({
+				quota_reset_date_utc: "2030-01-01T00:00:00.000Z",
+				quota_snapshots: { premium_interactions: { entitlement: 1500, remaining: 468, credits_used: 1031, percent_remaining: 31.2 } },
+			});
+		});
+		const auth = await getCopilotAuth(ctx);
+		assert.equal(auth?.oauthToken, "ghu-refresh-token");
+		const result = await checkCopilotUsageFromUsageApi(auth!.oauthToken!, undefined, auth!.enterpriseDomain);
+		assert.ok(result.success);
+		assert.equal(result.usage.source, "usage_api");
+		assert.equal(result.usage.status, "available");
+		assert.equal(result.usage.premiumRequests?.usedPercent, 68.8);
+		assert.equal(result.usage.premiumRequests?.remainingPercent, 31.2);
+		assert.equal(fetch.mock.callCount(), 1);
+	} finally {
+		rmSync(authPath, { force: true });
+	}
 });
 
 test("dedicated subscription quota endpoints preserve header-only authentication", async (t) => {

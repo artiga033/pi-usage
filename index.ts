@@ -10,7 +10,7 @@
  * Setup:
  *   Codex:        Uses OAuth token from pi's auth.json (same as openai-codex provider)
  *   Anthropic:    Uses OAuth token/API key from pi's auth.json or env
- *   Copilot:      Uses OAuth token from pi's auth.json (same as github-copilot provider)
+ *   Copilot:      Uses OAuth token from pi's auth.json for the read-only user usage API
  *   OpenCode Go:  Uses resolved pi auth / OPENCODE_API_KEY for the official usage API
  *   OpenCode Zen / compatible providers: Uses API keys from auth.json/env
  *   OpenRouter:   Uses resolved pi auth for daily spend, key budgets, and account credits
@@ -50,7 +50,7 @@ import { unrefTimer } from "./src/http.ts";
 import { mergeConcurrentFields, runIsolatedTask } from "./src/concurrent.ts";
 import { getCodexToken, checkCodexUsage, checkCodexUsageFromUsageApi, parseCodexUsageHeaders } from "./src/codex.ts";
 import { getAnthropicAuth, checkAnthropicUsage, parseAnthropicUsageHeaders } from "./src/anthropic.ts";
-import { getCopilotAuth, parseCopilotUsageHeaders } from "./src/copilot.ts";
+import { checkCopilotUsageFromUsageApi, getCopilotAuth, parseCopilotUsageHeaders } from "./src/copilot.ts";
 import {
 	checkOpenCodeGoUsage,
 	getOpenCodeAuth,
@@ -501,8 +501,8 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			// GitHub Copilot exposes no read-only quota endpoint; passive response
-			// headers are the only source, so no active request is made.
+			// Check GitHub Copilot via its read-only user quota endpoint when OAuth
+			// is available; passive response headers still update status between refreshes.
 			const skipCopilotCheck = trigger === "auto"
 				&& passiveUpdateIsFresh(GITHUB_COPILOT_PROVIDER)
 				&& ![copilotUsage?.requests, copilotUsage?.premiumRequests].some(quotaWindowIsExpired);
@@ -512,7 +512,17 @@ export default function (pi: ExtensionAPI) {
 					async (providerSignal) => {
 						const copilotAuth = await getCopilotAuth(ctx);
 						if (!copilotAuth || providerSignal.aborted) return undefined;
-						return null;
+						if (!copilotAuth.oauthToken) return null;
+						const result = await checkCopilotUsageFromUsageApi(copilotAuth.oauthToken, providerSignal, copilotAuth.enterpriseDomain);
+						if (result.success) return result.usage;
+						const errorUsage: CopilotUsage = {
+							available: false,
+							status: "error",
+							source: "usage_api",
+							error: result.error,
+							errorMessage: result.error,
+						};
+						return errorUsage;
 					},
 					() => copilotUsage,
 					COPILOT_REFRESH_FIELDS,

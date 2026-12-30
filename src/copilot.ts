@@ -8,9 +8,16 @@ import type {
 	PassiveUsageUpdate,
 	UsageContext,
 } from "./types.ts";
-import { GITHUB_COPILOT_PROVIDER } from "./config.ts";
+import { COPILOT_USAGE_URL, GITHUB_COPILOT_PROVIDER } from "./config.ts";
 import { readStoredCredential, resolveProviderAuth, resolveProviderBaseUrl } from "./auth.ts";
-import { clampPercent } from "./format.ts";
+import { clampPercent, errorText } from "./format.ts";
+import { jsonNumber, jsonObject } from "./json.ts";
+import {
+	fetchSameOriginWithTimeout,
+	piUsageUserAgent,
+	readErrorDetail,
+	readResponseJson,
+} from "./http.ts";
 import {
 	bearerToken,
 	hasHeaderPrefix,
@@ -68,8 +75,12 @@ export async function getCopilotAuth(ctx: Pick<UsageContext, "modelRegistry">): 
 		resolved.baseUrl ?? tokenBaseUrl,
 	);
 	if (!baseUrl) return undefined;
+	const oauthToken = oauth?.type === "oauth" && typeof oauth.refresh === "string"
+		? oauth.refresh.trim() || undefined
+		: undefined;
 	return {
 		token,
+		oauthToken,
 		headers: resolved.headers,
 		source: resolved.source ?? "pi auth",
 		baseUrl,
@@ -179,4 +190,112 @@ export function parseCopilotUsageHeaders(
 	applyWindow(usage, "premiumRequests", parseCopilotWindowFromPrefix(headers, "x-copilot-premium-requests", "premium"), previous);
 
 	return { usage, hasSignal };
+}
+
+// ───────── Usage Endpoint ─────────
+
+export function getCopilotUsageUrl(enterpriseDomain?: string): string {
+	const domain = normalizeCopilotDomain(enterpriseDomain);
+	return !domain || domain === "github.com"
+		? COPILOT_USAGE_URL
+		: `https://api.${domain}/copilot_internal/user`;
+}
+
+function parseCopilotQuotaSnapshot(value: unknown, resetAt: number): CopilotRateLimitWindow | undefined {
+	const snapshot = jsonObject(value);
+	if (!snapshot || snapshot.has_quota === false) return undefined;
+
+	const limit = jsonNumber(snapshot.entitlement);
+	const remaining = jsonNumber(snapshot.remaining) ?? jsonNumber(snapshot.quota_remaining);
+	const usedRaw = jsonNumber(snapshot.credits_used);
+	const used = usedRaw ?? (limit !== undefined && remaining !== undefined ? Math.max(0, limit - remaining) : undefined);
+	const remainingPercentRaw = jsonNumber(snapshot.percent_remaining);
+
+	let remainingPercent: number | undefined;
+	let usedPercent: number | undefined;
+	if (remainingPercentRaw !== undefined) {
+		remainingPercent = clampPercent(remainingPercentRaw);
+		usedPercent = clampPercent(100 - remainingPercent);
+	} else if (limit !== undefined && limit > 0 && remaining !== undefined) {
+		remainingPercent = clampPercent((remaining / limit) * 100);
+		usedPercent = clampPercent(100 - remainingPercent);
+	} else if (limit !== undefined && limit > 0 && used !== undefined) {
+		usedPercent = clampPercent((used / limit) * 100);
+		remainingPercent = clampPercent(100 - usedPercent);
+	} else if (snapshot.unlimited === true) {
+		usedPercent = 0;
+		remainingPercent = 100;
+	}
+	if (usedPercent === undefined) return undefined;
+
+	return {
+		...(limit !== undefined && limit >= 0 ? { limit } : {}),
+		...(remaining !== undefined ? { remaining } : {}),
+		...(used !== undefined ? { used } : {}),
+		usedPercent,
+		remainingPercent,
+		...(resetAt > 0 ? { resetAt, resetAfterSeconds: resetAfterFromAt(resetAt) } : {}),
+		resource: "premium",
+	};
+}
+
+export function parseCopilotUsagePayload(payload: unknown): CopilotUsage | undefined {
+	const data = jsonObject(payload);
+	const snapshots = jsonObject(data?.quota_snapshots);
+	const premiumSnapshot = jsonObject(snapshots?.premium_interactions);
+	if (!premiumSnapshot) return undefined;
+
+	const snapshotReset = jsonNumber(premiumSnapshot.quota_reset_at);
+	const resetAt = (snapshotReset !== undefined && snapshotReset > 0
+		? parseResetAtSeconds(String(snapshotReset))
+		: 0)
+		|| parseResetAtSeconds(
+			typeof data?.quota_reset_date_utc === "string" ? data.quota_reset_date_utc
+				: typeof data?.quota_reset_date === "string" ? data.quota_reset_date
+					: undefined,
+		);
+	const premiumRequests = parseCopilotQuotaSnapshot(premiumSnapshot, resetAt);
+	if (!premiumRequests) return undefined;
+
+	const exhausted = (premiumRequests.usedPercent ?? 0) >= 100;
+	return {
+		available: !exhausted,
+		status: exhausted ? "credits_error" : "available",
+		source: "usage_api",
+		premiumRequests,
+		...(exhausted ? { errorMessage: "Quota exhausted" } : {}),
+	};
+}
+
+export type CopilotUsageApiResult =
+	| { success: true; usage: CopilotUsage }
+	| { success: false; error: string };
+
+export async function checkCopilotUsageFromUsageApi(
+	oauthToken: string,
+	signal?: AbortSignal,
+	enterpriseDomain?: string,
+): Promise<CopilotUsageApiResult> {
+	const url = getCopilotUsageUrl(enterpriseDomain);
+	try {
+		const response = await fetchSameOriginWithTimeout(url, url, {
+			headers: {
+				"Authorization": `Bearer ${oauthToken}`,
+				"Accept": "application/json",
+				"User-Agent": piUsageUserAgent(),
+			},
+		}, signal);
+
+		if (!response.ok) {
+			return { success: false, error: `GitHub Copilot usage API: ${await readErrorDetail(response, signal)}` };
+		}
+
+		const usage = parseCopilotUsagePayload(await readResponseJson(response, signal));
+		if (!usage) {
+			return { success: false, error: "GitHub Copilot usage API: no quota windows" };
+		}
+		return { success: true, usage };
+	} catch (e: unknown) {
+		return { success: false, error: errorText(e) };
+	}
 }
