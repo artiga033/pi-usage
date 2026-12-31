@@ -21,7 +21,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { AnthropicUsage, CodexUsage, CopilotUsage, DeepSeekUsage, MinimaxUsage, MoonshotUsage, OpenCodeGoUsage, OpenRouterUsage, RefreshTrigger, SubscriptionUsage, UsageContext, UsageSnapshot, XiaomiUsage } from "./src/types.ts";
+import type { AnthropicUsage, CodexUsage, CopilotUsage, DeepSeekUsage, MinimaxUsage, MoonshotUsage, OpenAIUsage, OpenCodeGoUsage, OpenRouterUsage, RefreshTrigger, SubscriptionUsage, UsageContext, UsageSnapshot, XiaomiUsage } from "./src/types.ts";
 import {
 	ANTHROPIC_PROVIDER,
 	AUTO_REFRESH_MINUTES,
@@ -32,11 +32,14 @@ import {
 	GITHUB_COPILOT_PROVIDER,
 	NO_USAGE_WIDGET_FLAG,
 	OPENAI_CODEX_PROVIDER,
+	OPENAI_PROVIDER,
+	OPENAI_USAGE_SETTINGS_URL,
 	OPENCODE_GO_PROVIDER,
 	PROACTIVE_REFRESH_ENABLED,
 	UI_REFRESH_SECONDS,
 	USAGE_WIDGET_FLAG,
 	WIDGET_ID,
+	codexCliFallbackEnabled,
 	readUsageWidgetSetting,
 } from "./src/config.ts";
 import { checkOpenRouterUsage, getOpenRouterAuth, OPENROUTER_PROVIDER } from "./src/openrouter.ts";
@@ -49,6 +52,7 @@ import { quotaWindowIsExpired } from "./src/format.ts";
 import { unrefTimer } from "./src/http.ts";
 import { mergeConcurrentFields, runIsolatedTask } from "./src/concurrent.ts";
 import { getCodexToken, checkCodexUsage, checkCodexUsageFromUsageApi, parseCodexUsageHeaders } from "./src/codex.ts";
+import { checkCodexCliUsage, isOpenAIChatGPTPlanActive } from "./src/codex-cli.ts";
 import { getAnthropicAuth, checkAnthropicUsage, parseAnthropicUsageHeaders } from "./src/anthropic.ts";
 import { checkCopilotUsageFromUsageApi, getCopilotAuth, parseCopilotUsageHeaders } from "./src/copilot.ts";
 import {
@@ -168,6 +172,8 @@ const CODEX_REFRESH_FIELDS = [
 	"creditsHasCredits", "creditsBalance", "creditsUnlimited",
 ] as const satisfies readonly (keyof CodexUsage)[];
 
+const OPENAI_REFRESH_FIELDS = ["source", "usage", "url"] as const satisfies readonly (keyof OpenAIUsage)[];
+
 const ANTHROPIC_REFRESH_FIELDS = [
 	"authType", "fiveHour", "weekly",
 ] as const satisfies readonly (keyof AnthropicUsage)[];
@@ -182,6 +188,10 @@ const SUBSCRIPTION_REFRESH_FIELDS = [
 
 function codexRefreshIsAuthoritative(result: CodexUsage): boolean {
 	return result.error === undefined || result.rateLimited;
+}
+
+function openaiRefreshIsAuthoritative(result: OpenAIUsage): boolean {
+	return result.source === "web" || (result.usage !== undefined && codexRefreshIsAuthoritative(result.usage));
 }
 
 function refreshIsAuthoritative(result: { status: string }): boolean {
@@ -204,6 +214,7 @@ export default function (pi: ExtensionAPI) {
 
 	// Cached usage per provider.
 	let codexUsage: CodexUsage | undefined;
+	let openaiUsage: OpenAIUsage | undefined;
 	let anthropicUsage: AnthropicUsage | undefined;
 	let copilotUsage: CopilotUsage | undefined;
 	let goUsage: OpenCodeGoUsage | undefined;
@@ -302,6 +313,7 @@ export default function (pi: ExtensionAPI) {
 	function currentSnapshot(): UsageSnapshot {
 		return {
 			codex: codexUsage,
+			openai: openaiUsage,
 			openrouter: openrouterUsage,
 			deepseek: deepseekUsage,
 			moonshots: moonshotUsageList(),
@@ -476,6 +488,30 @@ export default function (pi: ExtensionAPI) {
 					codexRefreshIsAuthoritative,
 					undefined,
 					clearCodexUsage,
+				);
+			}
+
+			// Fallback for the new openai Sign in with ChatGPT provider: query the
+			// locally installed Codex CLI instead of sending the direct token to
+			// ChatGPT's backend-api endpoints.
+			if (codexCliFallbackEnabled() && !(trigger === "auto" && passiveUpdateIsFresh(OPENAI_PROVIDER))) {
+				runCheck(
+					OPENAI_PROVIDER,
+					async (providerSignal) => {
+						if (!(await isOpenAIChatGPTPlanActive(ctx))) return undefined;
+						if (providerSignal.aborted) return undefined;
+						const usage = await checkCodexCliUsage(providerSignal);
+						if (providerSignal.aborted) return undefined;
+						return usage
+							? { source: "codex_cli" as const, usage }
+							: { source: "web" as const, url: OPENAI_USAGE_SETTINGS_URL };
+					},
+					() => openaiUsage,
+					OPENAI_REFRESH_FIELDS,
+					(result) => { openaiUsage = result; },
+					openaiRefreshIsAuthoritative,
+					undefined,
+					() => { openaiUsage = undefined; },
 				);
 			}
 
@@ -752,7 +788,14 @@ export default function (pi: ExtensionAPI) {
 		const provider = ctx.model?.provider;
 		const modelId = ctx.model?.id;
 
-		if (provider === OPENAI_CODEX_PROVIDER || hasHeaderPrefix(event.headers, "x-codex-")) {
+		if (provider === OPENAI_PROVIDER && hasHeaderPrefix(event.headers, "x-codex-")) {
+			const parsed = parseCodexUsageHeaders(event.headers, event.status, openaiUsage?.usage);
+			if (parsed) {
+				openaiUsage = { source: "codex_cli", usage: normalizeCodexResetTimes(parsed.usage) };
+				markPassiveUpdate(OPENAI_PROVIDER, parsed.hasSignal);
+				updated = true;
+			}
+		} else if (provider === OPENAI_CODEX_PROVIDER || hasHeaderPrefix(event.headers, "x-codex-")) {
 			const parsed = parseCodexUsageHeaders(event.headers, event.status, codexUsage);
 			if (parsed) {
 				codexUsage = normalizeCodexResetTimes(parsed.usage);

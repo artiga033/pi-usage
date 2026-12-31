@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Fallback monitoring for pi's new `openai` Sign in with ChatGPT provider: query the locally installed Codex CLI app-server (`account/rateLimits/read`) for 5-hour/weekly ChatGPT plan windows, rendered as `OpenAI (data from codex cli)` with footer support for provider `openai`. When the CLI is missing, not logged in, or fails to start, show an `OpenAI` section with a `Manage usage: https://chatgpt.com/settings/usage` link and hide the footer. Requires a Codex CLI login for the same account; can be disabled with `PI_USAGE_CODEX_CLI_FALLBACK=false` or redirected with `PI_USAGE_CODEX_BIN`. The native direct token is never sent to `backend-api` endpoints.
+
 ### Changed
 
 - Removed all active model probing: pi-usage never issues model requests anymore, so monitoring consumes no tokens or quota. Usage now updates only from free read-only quota/balance endpoints (Codex `wham/usage`, Anthropic `oauth/usage`, OpenRouter, DeepSeek, Moonshot, MiniMax, Kimi Coding, Z.AI, OpenCode Go dashboard) and from passive response headers of normal conversation messages.

@@ -12,11 +12,14 @@ export const USAGE_CONFIG_FILE = "pi-usage.json";
 export const CHECK_TIMEOUT_MS = 15_000;
 export const MAX_BODY_BYTES = 512_000;
 export const OPENAI_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+export const OPENAI_USAGE_SETTINGS_URL = "https://chatgpt.com/settings/usage";
 export const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 export const COPILOT_USAGE_URL = "https://api.github.com/copilot_internal/user";
 export const KIMI_CODING_USAGE_URL = "https://api.kimi.com/coding/v1/usages";
 export const OPENCODE_GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage";
 export const OPENAI_CODEX_PROVIDER = "openai-codex";
+export const OPENAI_PROVIDER = "openai";
+export const OPENAI_DIRECT_SCOPE = "chatgpt.tokens.use.direct";
 export const OPENCODE_GO_PROVIDER = "opencode-go";
 export const ANTHROPIC_PROVIDER = "anthropic";
 export const GITHUB_COPILOT_PROVIDER = "github-copilot";
@@ -37,6 +40,19 @@ export function parseEnvInt(name: string, fallback: number): number {
 
 export function parseEnvBool(name: string, fallback: boolean): boolean {
 	return parseBoolValue(process.env[name]) ?? fallback;
+}
+
+/** Override for the local Codex CLI binary used by the OpenAI fallback. */
+export function codexCliBin(): string {
+	return process.env.PI_USAGE_CODEX_BIN?.trim() || "codex";
+}
+
+export function codexCliTimeoutMs(): number {
+	return parseEnvInt("PI_USAGE_CODEX_CLI_TIMEOUT_MS", 10_000);
+}
+
+export function codexCliFallbackEnabled(): boolean {
+	return parseEnvBool("PI_USAGE_CODEX_CLI_FALLBACK", true);
 }
 
 export function parseBoolValue(value: string | undefined): boolean | undefined {

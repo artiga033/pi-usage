@@ -73,7 +73,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "tsx --test index.test.ts refresh.test.ts endpoint.test.ts openrouter.test.ts deepseek.test.ts moonshot.test.ts minimax.test.ts zai.test.ts xiaomi.test.ts auth.test.ts runtime-auth.test.ts",
+    "test": "tsx --test index.test.ts refresh.test.ts endpoint.test.ts openrouter.test.ts deepseek.test.ts moonshot.test.ts minimax.test.ts zai.test.ts xiaomi.test.ts auth.test.ts runtime-auth.test.ts codex-cli.test.ts",
     "prepublishOnly": "npm run check && npm test",
     "pack:dry-run": "npm pack --dry-run"
   },

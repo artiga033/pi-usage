@@ -23,8 +23,15 @@ export interface CodexUsage {
 	creditsHasCredits: boolean;
 	creditsBalance: string;
 	creditsUnlimited: boolean;
-	source?: "usage_api" | "headers";
+	source?: "usage_api" | "headers" | "codex_cli";
 	error?: string;
+}
+
+export interface OpenAIUsage {
+	/** `codex_cli` carries numeric plan data; `web` is the guidance-only fallback. */
+	source: "codex_cli" | "web";
+	usage?: CodexUsage;
+	url?: string;
 }
 
 export type GoModelStatus = "available" | "rate_limited" | "credits_error" | "error" | "no_key";
@@ -60,6 +67,8 @@ export interface CodexOAuthCredential {
 	refresh?: string;
 	expires?: number;
 	accountId?: string;
+	scopes?: string[];
+	clientId?: string;
 }
 
 export interface CopilotOAuthCredential extends CodexOAuthCredential {
@@ -292,6 +301,7 @@ export interface UsageSnapshot {
 	minimax?: MinimaxUsage[];
 	xiaomi?: XiaomiUsage;
 	codex?: CodexUsage;
+	openai?: OpenAIUsage;
 	anthropic?: AnthropicUsage;
 	copilot?: CopilotUsage;
 	go?: OpenCodeGoUsage;

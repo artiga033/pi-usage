@@ -25,6 +25,7 @@ import {
 	statusIcon,
 	usageColor,
 } from "./format.ts";
+import { OPENAI_USAGE_SETTINGS_URL } from "./config.ts";
 
 type Fmt = (color: ThemeColor, text: string) => string;
 
@@ -211,9 +212,9 @@ function codexWindows(codex: CodexUsage): UsageWindowLine[] {
 	return rows.filter((row) => row.usedPercent !== undefined);
 }
 
-export function renderCodexWindows(codex: CodexUsage, fmt: Fmt, useColor: boolean, layout?: WindowLayout): string[] {
+export function renderCodexWindows(codex: CodexUsage, fmt: Fmt, useColor: boolean, layout?: WindowLayout, title: string = "Codex"): string[] {
 	if (codex.error && !codex.rateLimited) {
-		return sectionLines(fmt, "✗ Codex", "error", `— ${sanitizeDisplayText(codex.error, 120)}`);
+		return sectionLines(fmt, `✗ ${title}`, "error", `— ${sanitizeDisplayText(codex.error, 120)}`);
 	}
 
 	const planLabel = codex.planType !== "unknown" ? ` (${sanitizeDisplayText(codex.planType, 24)})` : "";
@@ -226,7 +227,7 @@ export function renderCodexWindows(codex: CodexUsage, fmt: Fmt, useColor: boolea
 
 	const lines = [
 		fmt("dim", DIVIDER),
-		`${fmt("accent", "Codex")}${fmt("dim", planLabel + limitLabel + rateLimitLabel)}`,
+		`${fmt("accent", title)}${fmt("dim", planLabel + limitLabel + rateLimitLabel)}`,
 		...windowLines(codexWindows(codex), fmt, useColor, layout),
 	];
 
@@ -242,6 +243,16 @@ export function renderCodexWindows(codex: CodexUsage, fmt: Fmt, useColor: boolea
 	}
 
 	return lines;
+}
+
+// ───────── Rendering: OpenAI web guidance ─────────
+
+export function renderOpenAIWeb(url: string, fmt: Fmt): string[] {
+	return [
+		fmt("dim", DIVIDER),
+		fmt("accent", "OpenAI"),
+		`  ${fmt("dim", "Manage usage: ")}${fmt("accent", sanitizeDisplayText(url, 120))}`,
+	];
 }
 
 // ───────── Rendering: Anthropic Windows ─────────
@@ -529,6 +540,7 @@ interface UsageReportOptions {
 function reportWindowLayout(snapshot: UsageSnapshot): WindowLayout {
 	const windows: UsageWindowLine[] = [];
 	if (snapshot.codex) windows.push(...codexWindows(snapshot.codex));
+	if (snapshot.openai?.source === "codex_cli" && snapshot.openai.usage) windows.push(...codexWindows(snapshot.openai.usage));
 	if (snapshot.anthropic) windows.push(...anthropicWindows(snapshot.anthropic));
 	if (snapshot.copilot) windows.push(...copilotWindows(snapshot.copilot));
 	if (snapshot.go) windows.push(...subscriptionWindows(snapshot.go));
@@ -549,6 +561,11 @@ function buildUsageReportLines(snapshot: UsageSnapshot, opts: UsageReportOptions
 	lines.push(bold(fmt("accent", "⚡ Usage Limits (used %)")));
 
 	if (snapshot.codex) lines.push(...renderCodexWindows(snapshot.codex, fmt, useColor, layout));
+	if (snapshot.openai?.source === "codex_cli" && snapshot.openai.usage) {
+		lines.push(...renderCodexWindows(snapshot.openai.usage, fmt, useColor, layout, "OpenAI (data from codex cli)"));
+	} else if (snapshot.openai?.source === "web") {
+		lines.push(...renderOpenAIWeb(snapshot.openai.url ?? OPENAI_USAGE_SETTINGS_URL, fmt));
+	}
 	if (snapshot.anthropic) lines.push(...renderAnthropicWindows(snapshot.anthropic, fmt, useColor, layout));
 	if (snapshot.copilot) lines.push(...renderCopilotWindows(snapshot.copilot, fmt, useColor, layout));
 	if (snapshot.go) lines.push(...renderGoWindows(snapshot.go, fmt, useColor, layout));
@@ -710,6 +727,11 @@ function selectedProviderQuota(snapshot: UsageSnapshot, provider: string, theme:
 		const codex = snapshot.codex;
 		if (!codexUsageHasData(codex)) return undefined;
 		return codexFooterSummary(codex, theme);
+	}
+	if (provider === "openai") {
+		const usage = snapshot.openai;
+		if (usage?.source !== "codex_cli" || !codexUsageHasData(usage.usage)) return undefined;
+		return codexFooterSummary(usage.usage, theme);
 	}
 	if (provider === "anthropic") {
 		const usage = snapshot.anthropic;

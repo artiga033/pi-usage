@@ -115,7 +115,9 @@ No additional setup needed — pi-usage resolves the same effective `openai-code
 
 If you haven't set up Codex yet, run `/login openai-codex` in pi (shown as OpenAI Codex (legacy) in pi 1.5.0).
 
-**Compatibility:** This monitor covers the legacy `openai-codex` provider only. Pi's newer **Sign in with ChatGPT** flow under `/login openai` is a separate provider and is not monitored. Its tokens are not reused for Codex quota endpoints; this extension does not currently report OpenAI API-key spending either.
+**Compatibility:** The legacy `openai-codex` provider is monitored directly through `wham/usage`. Pi's newer **Sign in with ChatGPT** flow under `/login openai` has no documented usage API, and its direct token is never sent to ChatGPT's `backend-api` endpoints. Instead, pi-usage can fall back to the locally installed Codex CLI: it starts `codex app-server` over stdio and calls `account/rateLimits/read`, which uses the Codex CLI's own login and reports the ChatGPT plan's 5-hour/weekly windows.
+
+This fallback requires the `codex` binary on `PATH` and a Codex CLI login for the same ChatGPT account. Set `PI_USAGE_CODEX_BIN` to point at a different binary, or `PI_USAGE_CODEX_CLI_FALLBACK=false` to disable it. It reports plan-wide ChatGPT/Codex usage, not the Sign in with ChatGPT app-specific weekly cap. If the CLI is missing, not logged in, or fails to start, pi-usage falls back to a guidance-only **OpenAI** section linking to ChatGPT Settings → Usage and shows nothing in the footer. OpenAI API-key spending is not reported either.
 
 ### Anthropic Claude Pro/Max
 
@@ -308,7 +310,7 @@ detail      = digits "/" digits
 reset       = duration | "now"
 ```
 
-- `provider` is the pi provider id (e.g. `openai-codex`, `github-copilot`, `opencode-go`).
+- `provider` is the pi provider id (e.g. `openai-codex`, `openai`, `github-copilot`, `opencode-go`).
 - Tokens are separated by `,` with no spaces.
 - `"ran out, "` marks a rate-limited or credits-exhausted provider.
 - Exact counters appear only inside parentheses, so `/` inside `(45/300)` never conflicts with the `/reset` separator.
@@ -320,6 +322,29 @@ reset       = duration | "now"
 ### Codex Rate Limits
 
 pi-usage first calls `https://chatgpt.com/backend-api/wham/usage` with the effective OAuth token pi resolves for legacy `openai-codex` auth. This returns the plan type, available usage windows, reset times, and credits without making a model request. Windows are labeled by their reported duration because some plans expose only a weekly window in the API's primary slot.
+
+For the new `openai` provider using Sign in with ChatGPT OAuth, pi-usage does not use the direct token with `wham/usage`. Instead, it queries the local Codex CLI's app-server JSON-RPC method `account/rateLimits/read` (via `codex app-server --listen stdio://`, with a fallback to `codex app-server`). The fallback is read-only and starts no model turn.
+
+Display format when the Codex CLI is available:
+
+```text
+────────────────────────────────────────
+OpenAI (data from codex cli) (plus)
+  5hr  ████░░░░░░░░░░░░░░░░ 42%  resets in 2h
+  week ███░░░░░░░░░░░░░░░░░ 15%  resets in 3d
+```
+
+Footer: `openai:42%/2h` (the source label is omitted from the compact footer).
+
+When the Codex CLI is missing, not logged in, or cannot start, the section becomes a guidance-only fallback recommended by OpenAI's UI guidelines:
+
+```text
+────────────────────────────────────────
+OpenAI
+  Manage usage: https://chatgpt.com/settings/usage
+```
+
+The footer shows nothing for `openai` in this state.
 
 If that endpoint fails, the error is reported; there is no fallback request. When Codex responses expose rate limit information via HTTP response headers, pi-usage parses them:
 
@@ -414,6 +439,9 @@ Widget display uses pi-style extension config files:
 | `PI_USAGE_PROACTIVE` | `true` | Run startup, periodic, and expired-window network checks; set `false` for passive headers plus manual `/usage` only (unless Codex response refresh is explicitly enabled) |
 | `PI_USAGE_CODEX_RESPONSE_REFRESH` | same as `PI_USAGE_PROACTIVE` | Refresh Codex usage endpoint while Codex responses transfer data; useful because WebSocket transport has no usage headers |
 | `PI_USAGE_CODEX_RESPONSE_REFRESH_SEC` | `60` | Codex activity-window length; dirty windows refresh usage, and clean windows produce an idle refresh after the normal auto-refresh interval |
+| `PI_USAGE_CODEX_CLI_FALLBACK` | `true` | Query the local Codex CLI (`account/rateLimits/read`) for the new `openai` Sign in with ChatGPT provider; set `false` to disable |
+| `PI_USAGE_CODEX_BIN` | `codex` | Codex CLI executable used by the OpenAI fallback |
+| `PI_USAGE_CODEX_CLI_TIMEOUT_MS` | `10000` | Timeout in milliseconds for each Codex CLI app-server attempt |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | pi agent directory used for `auth.json` and `pi-usage.json` lookup |
 | `ANTHROPIC_OAUTH_TOKEN` | unset | Optional Anthropic OAuth token override for Claude Pro/Max checks |
 | `ANTHROPIC_API_KEY` | unset | Optional Anthropic API key fallback for rate-limit checks |

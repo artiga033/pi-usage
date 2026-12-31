@@ -2156,6 +2156,8 @@ describe("updateFooterStatus", () => {
 			secondaryResetAfterSeconds: 86400,
 		});
 		assert.equal(captureFooter({ codex: bothWindows, subscriptions: [] }, "openai-codex"), "openai-codex:42%/2h");
+		assert.equal(captureFooter({ openai: { source: "codex_cli", usage: bothWindows }, subscriptions: [] }, "openai"), "openai:42%/2h");
+		assert.equal(captureFooter({ openai: { source: "web", url: "https://chatgpt.com/settings/usage" }, subscriptions: [] }, "openai"), undefined);
 
 		const swappedDurations = makeCodexUsage({
 			primaryUsedPercent: 55,
@@ -2691,6 +2693,22 @@ describe("buildUsageWidget", () => {
 		assert.doesNotMatch(result, /not configured/);
 		assert.doesNotMatch(result, /OpenCode Go/);
 	});
+
+	it("renders OpenAI Codex CLI data or web guidance fallback", () => {
+		const usage = makeCodexUsage({ planType: "plus", primaryUsedPercent: 42, secondaryUsedPercent: 55 });
+		const cli = widgetText(buildUsageWidget({ openai: { source: "codex_cli", usage }, subscriptions: [] }, mockTheme, false));
+		assert.match(cli, /OpenAI \(data from codex cli\)/);
+		assert.match(cli, /42%/);
+
+		const web = widgetText(buildUsageWidget({
+			openai: { source: "web", url: "https://chatgpt.com/settings/usage" },
+			subscriptions: [],
+		}, mockTheme, false));
+		assert.match(web, /OpenAI/);
+		assert.match(web, /Manage usage: https:\/\/chatgpt\.com\/settings\/usage/);
+		assert.doesNotMatch(web, /data from codex cli/);
+		assert.doesNotMatch(web, /42%/);
+	});
 });
 
 // ───────── buildStartupUsageMessage ─────────
@@ -2735,6 +2753,22 @@ describe("buildStartupUsageMessage", () => {
 		assert.doesNotMatch(result, /not configured/);
 		assert.doesNotMatch(result, /Codex/);
 		assert.doesNotMatch(result, /OpenCode Go/);
+	});
+
+	it("renders OpenAI Codex CLI data or web guidance fallback", () => {
+		const usage = makeCodexUsage({ planType: "plus", primaryUsedPercent: 42, secondaryUsedPercent: 55 });
+		const cli = buildStartupUsageMessage({ openai: { source: "codex_cli", usage }, subscriptions: [] });
+		assert.match(cli, /OpenAI \(data from codex cli\)/);
+		assert.match(cli, /42%/);
+
+		const web = buildStartupUsageMessage({
+			openai: { source: "web", url: "https://chatgpt.com/settings/usage" },
+			subscriptions: [],
+		});
+		assert.match(web, /OpenAI/);
+		assert.match(web, /Manage usage: https:\/\/chatgpt\.com\/settings\/usage/);
+		assert.doesNotMatch(web, /data from codex cli/);
+		assert.doesNotMatch(web, /42%/);
 	});
 
 	it("renders generic subscription providers", () => {
