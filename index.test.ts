@@ -36,9 +36,7 @@ import {
 	parseBoolValue,
 	parseEnvBool,
 	parseEnvInt,
-	readJsonObject,
 	resolveConfigValue,
-	widgetSettingFromConfig,
 } from "./src/config.ts";
 import {
 	checkCodexUsageFromUsageApi,
@@ -58,8 +56,7 @@ import {
 import { mergeConcurrentFields, runIsolatedTask } from "./src/concurrent.ts";
 import { readStoredCredential, resolveBoundProviderAuth } from "./src/auth.ts";
 import {
-	buildStartupUsageMessage,
-	buildUsageWidget,
+	buildUsagePanelLines,
 	codexUsageHasData,
 	codexWindowLabel,
 	footerUsageColor,
@@ -184,8 +181,9 @@ describe("usage refresh orchestration", () => {
 		const previousFetch = globalThis.fetch;
 		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-usage-refresh-"));
 		let commandHandler: ((args: string, ctx: UsageContext) => Promise<void>) | undefined;
-		const widgets: string[][] = [];
-		const notifications: string[] = [];
+		let panelComponent: { render(width: number): string[]; handleInput(data: string): void; dispose?(): void } | undefined;
+		let panelRenders = 0;
+		let panelClosed = false;
 		const zaiBaseUrl = "https://api.z.ai/v1";
 
 		try {
@@ -193,8 +191,6 @@ describe("usage refresh orchestration", () => {
 			globalThis.fetch = mock.fn(async () => new Response(null, { status: 200 }));
 
 			const pi = {
-				registerFlag: () => {},
-				getFlag: (name: string) => name === "usage-widget",
 				on: () => {},
 				registerCommand: (name: string, command: { handler: typeof commandHandler }) => {
 					if (name === "usage") commandHandler = command.handler;
@@ -203,19 +199,25 @@ describe("usage refresh orchestration", () => {
 			usageExtension(pi as any);
 			assert.ok(commandHandler);
 
+			const theme = {
+				fg: (_color: string, text: string) => text,
+				bold: (text: string) => text,
+			};
 			const ctx = {
 				hasUI: true,
 				cwd: tempDir,
 				ui: {
-					theme: {
-						fg: (_color: string, text: string) => text,
-						bold: (text: string) => text,
-					},
-					setWidget: (_id: string, lines: string[] | undefined) => {
-						if (lines) widgets.push(lines);
-					},
+					theme,
 					setStatus: () => {},
-					notify: (message: string) => { notifications.push(message); },
+					custom: (factory: any) => new Promise<void>((resolve) => {
+						const tui = { requestRender: () => { panelRenders += 1; } };
+						const keybindings = { matches: (data: string, kb: string) => kb === "tui.select.cancel" && data === "\x1b" };
+						panelComponent = factory(tui, theme, keybindings, () => {
+							panelClosed = true;
+							panelComponent?.dispose?.();
+							resolve();
+						});
+					}),
 				},
 				modelRegistry: {
 					find: () => undefined,
@@ -241,21 +243,32 @@ describe("usage refresh orchestration", () => {
 				isProjectTrusted: () => false,
 			} as any as UsageContext;
 
-			const refresh = commandHandler("", ctx);
+			const panelSession = commandHandler("", ctx);
+			assert.ok(panelComponent, "panel opens immediately");
 			// Allow the dedicated quota endpoint attempt to settle.
 			for (let i = 0; i < 50; i += 1) await Promise.resolve();
 
-			const partialWidget = widgets.at(-1)?.join("\n") ?? "";
-			assert.match(partialWidget, /Z\.AI/);
-			assert.match(partialWidget, /Checking usage limits/);
+			const partialPanel = panelComponent.render(60).join("\n");
+			assert.ok(panelRenders > 0);
+			assert.match(partialPanel, /Z\.AI/);
+			assert.match(partialPanel, /Checking usage limits/);
+			assert.equal(panelClosed, false);
 
 			mock.timers.tick(30_000);
-			await refresh;
+			for (let i = 0; i < 50; i += 1) await Promise.resolve();
 
-			const finalWidget = widgets.at(-1)?.join("\n") ?? "";
-			assert.match(finalWidget, /Z\.AI/);
-			assert.doesNotMatch(finalWidget, /Checking usage limits/);
-			assert.ok(notifications.includes("Some usage checks timed out"));
+			const finalPanel = panelComponent.render(60).join("\n");
+			assert.match(finalPanel, /Z\.AI/);
+			assert.doesNotMatch(finalPanel, /Checking usage limits/);
+			assert.match(finalPanel, /Some usage checks timed out/);
+			assert.equal(panelClosed, false, "panel stays open until dismissed");
+
+			panelComponent.handleInput("a");
+			assert.equal(panelClosed, false, "unrelated keys do not close the panel");
+
+			panelComponent.handleInput("\x1b");
+			await panelSession;
+			assert.equal(panelClosed, true);
 		} finally {
 			mock.timers.reset();
 			globalThis.fetch = previousFetch;
@@ -1516,7 +1529,8 @@ describe("checkSubscriptionProviderUsage with a usage endpoint", () => {
 		const expected = "Demo usage API: usage exploded";
 		assert.equal(usage.errorMessage, expected);
 		assert.equal(usage.error, expected);
-		assert.ok(buildStartupUsageMessage({ subscriptions: [usage] }).includes(expected));
+		const plainTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as any;
+		assert.ok(buildUsagePanelLines({ subscriptions: [usage] }, plainTheme, { loading: false }).join("\n").includes(expected));
 	});
 
 	it("reports an unusable usage payload as an error", async () => {
@@ -2628,19 +2642,26 @@ describe("renderSubscriptionWindows", () => {
 	});
 });
 
-// ───────── buildUsageWidget ─────────
+// ───────── buildUsagePanelLines ─────────
 
-describe("buildUsageWidget", () => {
+describe("buildUsagePanelLines", () => {
 	const mockTheme = {
 		fg: (_color: string, text: string) => text,
 		bold: (text: string) => text,
 	} as any;
 
-	const widgetText = (widget: string[]): string => widget.join("\n");
+	const panelText = (lines: string[]): string => lines.join("\n");
 
-	it("renders loading state", () => {
-		const result = buildUsageWidget({ subscriptions: [] }, mockTheme, true);
-		assert.match(widgetText(result), /Checking usage limits/);
+	it("renders loading state with progress and close hint", () => {
+		const result = panelText(buildUsagePanelLines({ subscriptions: [] }, mockTheme, {
+			loading: true,
+			completed: 1,
+			total: 3,
+			width: 60,
+		}));
+		assert.match(result, /Checking usage limits\.\.\. \(1\/3\)/);
+		assert.match(result, /Esc close/);
+		assert.doesNotMatch(result, /r refresh/);
 	});
 
 	it("keeps completed providers visible while remaining checks load", () => {
@@ -2651,72 +2672,32 @@ describe("buildUsageWidget", () => {
 			available: true,
 			status: "available",
 		};
-		const result = widgetText(buildUsageWidget({ subscriptions: [subscription] }, mockTheme, true));
+		const result = panelText(buildUsagePanelLines({ subscriptions: [subscription] }, mockTheme, {
+			loading: true,
+			completed: 1,
+			total: 2,
+		}));
 		assert.match(result, /Z\.AI/);
 		assert.match(result, /Checking usage limits/);
 	});
 
-	it("renders with both services configured", () => {
-		const codex = makeCodexUsage({ planType: "plus", primaryUsedPercent: 30, secondaryUsedPercent: 40 });
-		const result = widgetText(buildUsageWidget({ codex, go: makeGoUsage(), subscriptions: [] }, mockTheme, false));
-		assert.match(result, /Usage Limits/);
-		assert.match(result, /Codex/);
-		assert.match(result, /OpenCode Go/);
+	it("shows timeout warning and refresh hint once finished", () => {
+		const result = panelText(buildUsagePanelLines({ subscriptions: [] }, mockTheme, {
+			loading: false,
+			timedOut: true,
+			width: 50,
+		}));
+		assert.match(result, /Some usage checks timed out/);
+		assert.match(result, /Esc close · r refresh/);
 	});
 
-	it("omits unconfigured services instead of showing 'not configured'", () => {
-		const result = widgetText(buildUsageWidget({ subscriptions: [] }, mockTheme, false));
-		assert.doesNotMatch(result, /not configured/);
-		assert.doesNotMatch(result, /Codex/);
-		assert.doesNotMatch(result, /OpenCode Go/);
-		assert.match(result, /Usage Limits/);
-	});
-
-	it("renders generic subscription providers", () => {
-		const subscription: SubscriptionUsage = {
-			provider: "opencode",
-			label: "OpenCode Zen",
-			shortLabel: "Zen",
-			available: true,
-			status: "available",
-			workingModel: "big-pickle",
-		};
-		const result = widgetText(buildUsageWidget({ subscriptions: [subscription] }, mockTheme, false));
-		assert.match(result, /OpenCode Zen/);
-		assert.match(result, /big-pickle/);
-	});
-
-	it("shows partial services", () => {
-		const codex = makeCodexUsage({ primaryUsedPercent: 50, secondaryUsedPercent: 50 });
-		const result = widgetText(buildUsageWidget({ codex, subscriptions: [] }, mockTheme, false));
-		assert.match(result, /Codex/);
-		assert.doesNotMatch(result, /not configured/);
-		assert.doesNotMatch(result, /OpenCode Go/);
-	});
-
-	it("renders OpenAI Codex CLI data or web guidance fallback", () => {
-		const usage = makeCodexUsage({ planType: "plus", primaryUsedPercent: 42, secondaryUsedPercent: 55 });
-		const cli = widgetText(buildUsageWidget({ openai: { source: "codex_cli", usage }, subscriptions: [] }, mockTheme, false));
-		assert.match(cli, /OpenAI \(data from codex cli\)/);
-		assert.match(cli, /42%/);
-
-		const web = widgetText(buildUsageWidget({
-			openai: { source: "web", url: "https://chatgpt.com/settings/usage" },
-			subscriptions: [],
-		}, mockTheme, false));
-		assert.match(web, /OpenAI/);
-		assert.match(web, /Manage usage: https:\/\/chatgpt\.com\/settings\/usage/);
-		assert.doesNotMatch(web, /data from codex cli/);
-		assert.doesNotMatch(web, /42%/);
-	});
-});
-
-// ───────── buildStartupUsageMessage ─────────
-
-describe("buildStartupUsageMessage", () => {
-	it("does not append widget enable help", () => {
-		const result = buildStartupUsageMessage({ subscriptions: [] });
-		assert.doesNotMatch(result, /showWidget/);
+	it("scales top and bottom borders to requested width", () => {
+		const lines = buildUsagePanelLines({ subscriptions: [] }, mockTheme, {
+			loading: false,
+			width: 24,
+		});
+		assert.equal(lines[0], "─".repeat(24));
+		assert.equal(lines.at(-1), "─".repeat(24));
 	});
 
 	it("aligns window columns across provider sections and labels used percent once", () => {
@@ -2727,7 +2708,7 @@ describe("buildStartupUsageMessage", () => {
 			premiumRequests: { usedPercent: 15, used: 45, limit: 300, resetAfterSeconds: 3600 },
 		};
 		const go = makeGoUsage({ rolling: { usedPercent: 20, resetAfterSeconds: 11520 } });
-		const result = buildStartupUsageMessage({ codex, copilot, go, subscriptions: [] });
+		const result = panelText(buildUsagePanelLines({ codex, copilot, go, subscriptions: [] }, mockTheme, { loading: false }));
 		assert.match(result, /Usage Limits \(used %\)/);
 		assert.match(result, /15% \(45\/300\)/);
 		assert.doesNotMatch(result, /% left/);
@@ -2740,35 +2721,20 @@ describe("buildStartupUsageMessage", () => {
 		assert.equal(new Set(resetColumns).size, 1, `misaligned reset columns: ${resetColumns.join(",")}`);
 	});
 
-	it("renders both services", () => {
+	it("renders with both services configured", () => {
 		const codex = makeCodexUsage({ planType: "plus", primaryUsedPercent: 30, secondaryUsedPercent: 40 });
-		const result = buildStartupUsageMessage({ codex, go: makeGoUsage(), subscriptions: [] });
+		const result = panelText(buildUsagePanelLines({ codex, go: makeGoUsage(), subscriptions: [] }, mockTheme, { loading: false }));
 		assert.match(result, /Usage Limits/);
 		assert.match(result, /Codex/);
 		assert.match(result, /OpenCode Go/);
 	});
 
 	it("omits unconfigured services instead of showing 'not configured'", () => {
-		const result = buildStartupUsageMessage({ subscriptions: [] });
+		const result = panelText(buildUsagePanelLines({ subscriptions: [] }, mockTheme, { loading: false }));
 		assert.doesNotMatch(result, /not configured/);
 		assert.doesNotMatch(result, /Codex/);
 		assert.doesNotMatch(result, /OpenCode Go/);
-	});
-
-	it("renders OpenAI Codex CLI data or web guidance fallback", () => {
-		const usage = makeCodexUsage({ planType: "plus", primaryUsedPercent: 42, secondaryUsedPercent: 55 });
-		const cli = buildStartupUsageMessage({ openai: { source: "codex_cli", usage }, subscriptions: [] });
-		assert.match(cli, /OpenAI \(data from codex cli\)/);
-		assert.match(cli, /42%/);
-
-		const web = buildStartupUsageMessage({
-			openai: { source: "web", url: "https://chatgpt.com/settings/usage" },
-			subscriptions: [],
-		});
-		assert.match(web, /OpenAI/);
-		assert.match(web, /Manage usage: https:\/\/chatgpt\.com\/settings\/usage/);
-		assert.doesNotMatch(web, /data from codex cli/);
-		assert.doesNotMatch(web, /42%/);
+		assert.match(result, /Usage Limits/);
 	});
 
 	it("renders generic subscription providers", () => {
@@ -2780,66 +2746,33 @@ describe("buildStartupUsageMessage", () => {
 			status: "available",
 			workingModel: "big-pickle",
 		};
-		const result = buildStartupUsageMessage({ subscriptions: [subscription] });
+		const result = panelText(buildUsagePanelLines({ subscriptions: [subscription] }, mockTheme, { loading: false }));
 		assert.match(result, /OpenCode Zen/);
 		assert.match(result, /big-pickle/);
 	});
-});
 
-// ───────── readJsonObject ─────────
-
-describe("readJsonObject", () => {
-	it("returns undefined for non-existent file", () => {
-		assert.equal(readJsonObject("/nonexistent/file.json"), undefined);
+	it("shows partial services", () => {
+		const codex = makeCodexUsage({ primaryUsedPercent: 50, secondaryUsedPercent: 50 });
+		const result = panelText(buildUsagePanelLines({ codex, subscriptions: [] }, mockTheme, { loading: false }));
+		assert.match(result, /Codex/);
+		assert.doesNotMatch(result, /not configured/);
+		assert.doesNotMatch(result, /OpenCode Go/);
 	});
 
-	it("returns undefined for invalid JSON", () => {
-		const tmpFile = `/tmp/pi-usage-test-${Date.now()}.json`;
-		fs.writeFileSync(tmpFile, "not json");
-		assert.equal(readJsonObject(tmpFile), undefined);
-		fs.unlinkSync(tmpFile);
-	});
+	it("renders OpenAI Codex CLI data or web guidance fallback", () => {
+		const usage = makeCodexUsage({ planType: "plus", primaryUsedPercent: 42, secondaryUsedPercent: 55 });
+		const cli = panelText(buildUsagePanelLines({ openai: { source: "codex_cli", usage }, subscriptions: [] }, mockTheme, { loading: false }));
+		assert.match(cli, /OpenAI \(data from codex cli\)/);
+		assert.match(cli, /42%/);
 
-	it("returns undefined for array JSON", () => {
-		const tmpFile = `/tmp/pi-usage-test-${Date.now()}.json`;
-		fs.writeFileSync(tmpFile, JSON.stringify([1, 2, 3]));
-		assert.equal(readJsonObject(tmpFile), undefined);
-		fs.unlinkSync(tmpFile);
-	});
-
-	it("parses valid JSON object", () => {
-		const tmpFile = `/tmp/pi-usage-test-${Date.now()}.json`;
-		fs.writeFileSync(tmpFile, JSON.stringify({ key: "value" }));
-		const result = readJsonObject(tmpFile);
-		assert.deepEqual(result, { key: "value" });
-		fs.unlinkSync(tmpFile);
-	});
-});
-
-// ───────── widgetSettingFromConfig ─────────
-
-describe("widgetSettingFromConfig", () => {
-	it("returns undefined for undefined config", () => {
-		assert.equal(widgetSettingFromConfig(undefined), undefined);
-	});
-
-	it("reads showWidget boolean", () => {
-		assert.equal(widgetSettingFromConfig({ showWidget: true }), true);
-		assert.equal(widgetSettingFromConfig({ showWidget: false }), false);
-	});
-
-	it("reads showWidget string", () => {
-		assert.equal(widgetSettingFromConfig({ showWidget: "true" }), true);
-		assert.equal(widgetSettingFromConfig({ showWidget: "false" }), false);
-	});
-
-	it("falls back to widget field", () => {
-		assert.equal(widgetSettingFromConfig({ widget: true }), true);
-	});
-
-	it("prefers showWidget over widget", () => {
-		assert.equal(widgetSettingFromConfig({ showWidget: true, widget: false }), true);
-		assert.equal(widgetSettingFromConfig({ showWidget: false, widget: true }), false);
+		const web = panelText(buildUsagePanelLines({
+			openai: { source: "web", url: "https://chatgpt.com/settings/usage" },
+			subscriptions: [],
+		}, mockTheme, { loading: false }));
+		assert.match(web, /OpenAI/);
+		assert.match(web, /Manage usage: https:\/\/chatgpt\.com\/settings\/usage/);
+		assert.doesNotMatch(web, /data from codex cli/);
+		assert.doesNotMatch(web, /42%/);
 	});
 });
 

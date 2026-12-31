@@ -1,6 +1,6 @@
 # pi-usage
 
-Usage limit checker extension for [pi coding agent](https://github.com/earendil-works/pi) — shows **Codex**, **Anthropic Claude**, **GitHub Copilot**, **OpenCode Go/Zen**, **OpenRouter**, **DeepSeek**, **Moonshot**, and **MiniMax** accounting, and other compatible subscription limits at startup so you know your limits before you start coding. Persistent widget is opt-in.
+Usage limit checker extension for [pi coding agent](https://github.com/earendil-works/pi) — shows **Codex**, **Anthropic Claude**, **GitHub Copilot**, **OpenCode Go/Zen**, **OpenRouter**, **DeepSeek**, **Moonshot**, and **MiniMax** accounting, and other compatible subscription limits in the footer status line and an inline `/usage` panel.
 
 ## Repository and Credits
 
@@ -26,7 +26,7 @@ Compared with [timm-u/pi-usage](https://github.com/timm-u/pi-usage), this fork a
 - `PI_CODING_AGENT_DIR` support instead of assuming `~/.pi/agent`.
 - `limited` status in the footer and startup notification when Codex reports `rate_limited`.
 - Color-coded footer usage/reset chunks for Codex, Anthropic, GitHub Copilot, OpenCode Go/Zen, and compatible subscription providers, with labels dimmed.
-- Configurable persistent widget display; default startup report includes enable instructions.
+- Inline `/usage` panel that opens immediately, updates progressively as each provider finishes, and stays open until dismissed with `Esc`.
 - Safer config/model handling for falsy environment values and missing OpenCode Go model cost data.
 - Cancellation of unused response bodies to avoid stalled connections.
 
@@ -69,7 +69,7 @@ When pi starts up, **pi-usage** automatically:
 
 8. **MiniMax** — Supports `minimax` and `minimax-cn`. M Plan/Token Plan API keys read 5-hour rolling and weekly quota windows from the dedicated quota endpoint without a model request. `sk-api-` pay-as-you-go keys read account balance from `GET /account/query_balance` without a model request and show available balance plus cash, voucher, credit, or owed detail when useful.
 
-By default, results are displayed as a startup **Usage Limits** report. Only configured providers are shown; unconfigured ones are omitted. The footer status line stays updated with compact, color-coded usage/reset summaries (`17%/4.9h`, `15%p(45/300)/1h`, etc.) while labels remain dimmed. When the widget is enabled, results are displayed as a **widget above the editor** with progress bars and color-coded status instead.
+Startup and periodic checks silently update the cache and compact footer status line (`17%/4.9h`, `15%p(45/300)/1h`, etc., with labels dimmed and usage/reset chunks color-coded). Run `/usage` to open the inline **Usage Limits** panel with progress bars and color-coded status; only configured providers are shown and unconfigured ones are omitted.
 
 ## Installation
 
@@ -159,7 +159,7 @@ export OPENCODE_API_KEY="your-key-here"
 
 OpenCode Zen (`opencode`) uses the same `OPENCODE_API_KEY` as OpenCode Go. If you store the key in `$PI_CODING_AGENT_DIR/auth.json` under `opencode`, pi-usage uses that first; it can also reuse an `opencode-go` stored key. Go can likewise reuse a Zen key. Shared credentials remain bound to the source provider's HTTP origin; missing source credentials and origin changes fail closed rather than reusing a stale key. Zen has no read-only quota endpoint, so its display updates only from passive response headers.
 
-Additional OpenAI/Anthropic-compatible subscription providers are tracked only when their keys are configured. Unconfigured providers are simply omitted from both the startup report and the widget (no "not configured" rows):
+Additional OpenAI/Anthropic-compatible subscription providers are tracked only when their keys are configured. Unconfigured providers are simply omitted from the `/usage` panel (no "not configured" rows):
 
 | Provider | pi provider id | Env var |
 |----------|----------------|---------|
@@ -191,7 +191,7 @@ Compact footer example:
 
 OpenRouter fields are daily spend, key-budget used/limit (with a countdown when known), and account credit remaining. Unavailable fields are omitted. Uncapped keys have no budget field. A cap with unknown usage displays `--/$25` without a bar. Nonzero amounts below one cent display as `<$0.01`.
 
-The widget/report labels these as `today`, `key`, and `credit`; only a key budget with both used and limit values gets a progress bar. Budget usage comes from `limit - limit_remaining`, respecting OpenRouter's reset period and BYOK limit setting. Daily spend is OpenRouter credit usage, excluding external BYOK spend. Known daily/weekly/monthly resets use OpenRouter's documented midnight UTC boundaries (weeks start Monday); unknown reset types have no countdown. Expired daily/budget values display `--` until refreshed and trigger the usual debounced provider-only refresh when proactive checks are enabled.
+The panel labels these as `today`, `key`, and `credit`; only a key budget with both used and limit values gets a progress bar. Budget usage comes from `limit - limit_remaining`, respecting OpenRouter's reset period and BYOK limit setting. Daily spend is OpenRouter credit usage, excluding external BYOK spend. Known daily/weekly/monthly resets use OpenRouter's documented midnight UTC boundaries (weeks start Monday); unknown reset types have no countdown. Expired daily/budget values display `--` until refreshed and trigger the usual debounced provider-only refresh when proactive checks are enabled.
 
 Account credits are shared across keys and are distinct from the key budget. Accounting success does not assert model availability. Checks run at startup, periodically, and on `/usage`; ordinary model responses do not defer accounting refreshes. Credentials remain origin-bound, and redirects are rejected just as for other providers.
 
@@ -201,7 +201,7 @@ No extra setup is needed when pi has DeepSeek configured (`deepseek`, including 
 
 - `GET https://api.deepseek.com/user/balance`: account balance and availability flag. When multiple currencies are returned, CNY is preferred, otherwise the largest balance is shown. Reported numeric strings are parsed without coercion of malformed values.
 
-The widget/report shows `DeepSeek` with `balance`, and `grant` / `top-up` detail when a nonzero grant is present. The compact footer shows `DeepSeek:¥40.41` (or `$`/currency-prefixed amounts). Accounts with `is_available: false` are marked as balance too low. Balance checks are accounting only and do not defer periodic refreshes; credentials remain origin-bound and redirects are rejected.
+The panel shows `DeepSeek` with `balance`, and `grant` / `top-up` detail when a nonzero grant is present. The compact footer shows `DeepSeek:¥40.41` (or `$`/currency-prefixed amounts). Accounts with `is_available: false` are marked as balance too low. Balance checks are accounting only and do not defer periodic refreshes; credentials remain origin-bound and redirects are rejected.
 
 ### Moonshot
 
@@ -210,7 +210,7 @@ No extra setup is needed when pi has Moonshot configured (`moonshotai` or `moons
 - `GET https://api.moonshot.ai/v1/users/me/balance` (USD)
 - `GET https://api.moonshot.cn/v1/users/me/balance` (CNY)
 
-The widget/report shows `Moonshot AI` / `Moonshot AI CN` with `balance`, plus `voucher` and `cash` detail when a voucher balance exists or cash is negative. The compact footer shows `Moonshot:$49.59` or `Moonshot CN:¥40.41`. Accounts with available balance at or below zero are marked as balance too low. Balance checks are read-only accounting and do not defer periodic refreshes; credentials remain origin-bound and redirects are rejected.
+The panel shows `Moonshot AI` / `Moonshot AI CN` with `balance`, plus `voucher` and `cash` detail when a voucher balance exists or cash is negative. The compact footer shows `Moonshot:$49.59` or `Moonshot CN:¥40.41`. Accounts with available balance at or below zero are marked as balance too low. Balance checks are read-only accounting and do not defer periodic refreshes; credentials remain origin-bound and redirects are rejected.
 
 ### MiniMax
 
@@ -225,33 +225,11 @@ Business errors returned inside HTTP 200 (`base_resp.status_code`) are surfaced 
 
 ### Automatic
 
-Usage limits are checked automatically on startup and every 30 minutes. pi-usage also listens for normal provider response headers and updates cached Codex/Anthropic/Copilot/OpenCode Go/OpenCode Zen/compatible-provider status passively when headers expose usage or rate-limit details. Because Codex WebSocket responses do not expose those headers, pi-usage checks a 1-minute activity window: refresh Codex usage when Codex data flowed during the window, or after enough clean windows to match the normal auto-refresh interval (30 clean windows / 30 minutes by default) while idle. Cached reset countdowns in the widget and footer are re-rendered every 60 seconds. When proactive checks are enabled, an expired Anthropic, Copilot, OpenCode Go, or compatible-provider quota window also triggers an automatic refresh of that provider on a display tick, debounced independently per provider to at most once every 300 seconds by default. Unrelated providers are not checked by these expiry-triggered refreshes; startup, periodic, and manual checks retain their normal scope. Expired percentages display as `--` until refreshed. With `PI_USAGE_PROACTIVE=false`, display ticks only re-render cached data; use `/usage` to refresh manually.
-
-By default, startup shows a one-time **Usage Limits** report plus compact footer status. Footer labels (`⚡`, `Codex`, `Claude`, `Copilot`, `Go`, `Zen`, separators) are dimmed; usage/reset chunks are color-coded by percentage. Enable the persistent widget above the editor in `~/.pi/agent/pi-usage.json`:
-
-```json
-{
-  "showWidget": true
-}
-```
-
-Project-local override is also supported in `.pi/pi-usage.json` after the project is trusted.
-
-For a one-off run:
-
-```bash
-pi --usage-widget
-```
-
-If you enabled it in config and want a one-off run without the widget:
-
-```bash
-pi --no-usage-widget
-```
+Usage limits are checked automatically on startup and every 30 minutes. pi-usage also listens for normal provider response headers and updates cached Codex/Anthropic/Copilot/OpenCode Go/OpenCode Zen/compatible-provider status passively when headers expose usage or rate-limit details. Because Codex WebSocket responses do not expose those headers, pi-usage checks a 1-minute activity window: refresh Codex usage when Codex data flowed during the window, or after enough clean windows to match the normal auto-refresh interval (30 clean windows / 30 minutes by default) while idle. Cached reset countdowns in the footer (and open `/usage` panel) are re-rendered every 60 seconds. When proactive checks are enabled, an expired Anthropic, Copilot, OpenCode Go, or compatible-provider quota window also triggers an automatic refresh of that provider on a display tick, debounced independently per provider to at most once every 300 seconds by default. Unrelated providers are not checked by these expiry-triggered refreshes; startup, periodic, and manual checks retain their normal scope. Expired percentages display as `--` until refreshed. With `PI_USAGE_PROACTIVE=false`, display ticks only re-render cached data; use `/usage` to refresh manually.
 
 ### Manual refresh
 
-Type `/usage` in pi to refresh the display on demand. Manual refresh still performs the full usage check even when proactive checks are disabled.
+Type `/usage` in pi to open the inline **Usage Limits** panel (temporarily replacing the editor with keyboard focus). It opens immediately and updates progressively as each provider finishes checking; press `Esc` (or `Ctrl+C`) to close it and return to the editor, or press `r` once loading finishes to refresh again. Manual refresh still performs the full usage check even when proactive checks are disabled.
 
 ## Example Display
 
@@ -281,7 +259,7 @@ Codex (plus) [premium]
   working: big-pickle
 ```
 
-Every percentage in the report and widget is **used percent**, stated once in the header. Window columns (label, progress bar, right-aligned percentage, optional exact counters, reset) are measured from the rendered rows at display time and rounded up to a 2-column grid, so every provider section lines up without hardcoded widths. Exact counters are shown in parentheses when the provider reports them (`(45/300)`); providers that only expose percentages omit the column content. Unlimited windows keep their row and show `unlimited` instead of a progress bar and percentage. Stale windows show `--` and `stale` instead of a percentage and reset.
+Every percentage in the panel is **used percent**, stated once in the header. Window columns (label, progress bar, right-aligned percentage, optional exact counters, reset) are measured from the rendered rows at display time and rounded up to a 2-column grid, so every provider section lines up without hardcoded widths. Exact counters are shown in parentheses when the provider reports them (`(45/300)`); providers that only expose percentages omit the column content. Unlimited windows keep their row and show `unlimited` instead of a progress bar and percentage. Stale windows show `--` and `stale` instead of a percentage and reset.
 
 Footer status shows the currently selected provider, for example:
 
@@ -292,7 +270,7 @@ anthropic:36%/2h
 deepseek:¥40.41
 ```
 
-Claude footer chunks are the 5-hour then weekly window (no suffix, like Codex). Copilot footer suffixes are `p` (premium requests) and `r` (generic requests). OpenCode Go and compatible-provider footer suffixes are `r` (rolling), `w` (week), and `m` (month). Exact counters are appended in parentheses when available, and unlimited windows render as `unlimited`. Widget progress bars and percentages turn **yellow** (>70%) or **red** (>90%). Footer chunks use: dim (`0–50%`), accent (`51–80%`), warning (`81–99%`), error (`100%`).
+Claude footer chunks are the 5-hour then weekly window (no suffix, like Codex). Copilot footer suffixes are `p` (premium requests) and `r` (generic requests). OpenCode Go and compatible-provider footer suffixes are `r` (rolling), `w` (week), and `m` (month). Exact counters are appended in parentheses when available, and unlimited windows render as `unlimited`. Panel progress bars and percentages turn **yellow** (>70%) or **red** (>90%). Footer chunks use: dim (`0–50%`), accent (`51–80%`), warning (`81–99%`), error (`100%`).
 
 ### Footer status format
 
@@ -398,7 +376,7 @@ If the usage endpoint fails, the error is reported without any model request. Du
 | `x-copilot-premium-requests-*` | Future/potential premium-request usage percentage and reset time |
 | `retry-after` | Retry delay for `429` rate-limit responses |
 
-During normal Copilot model use, successful responses passively mark Copilot as available, `429`/quota responses mark it as limited, and exposed quota headers update the footer/widget cache.
+During normal Copilot model use, successful responses passively mark Copilot as available, `429`/quota responses mark it as limited, and exposed quota headers update the footer and panel cache.
 
 ### OpenCode Go
 
@@ -422,19 +400,10 @@ During normal model use, successful compatible-provider responses passively mark
 
 ## Configuration
 
-Widget display uses pi-style extension config files:
-
-- Global: `~/.pi/agent/pi-usage.json`
-- Project: `.pi/pi-usage.json` (only after project trust)
-
-```json
-{ "showWidget": true }
-```
-
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PI_USAGE_REFRESH_MIN` | `30` | Network usage-check interval in minutes; recent passive provider/quota signals defer matching auto checks unless cached windows have expired |
-| `PI_USAGE_UI_REFRESH_SEC` | `60` | Cached widget/footer re-render interval in seconds; also checks for expired windows when proactive checks are enabled |
+| `PI_USAGE_UI_REFRESH_SEC` | `60` | Cached footer and open-panel re-render interval in seconds; also checks for expired windows when proactive checks are enabled |
 | `PI_USAGE_EXPIRED_REFRESH_DEBOUNCE_SEC` | `300` | Minimum interval in seconds per provider between automatic refreshes triggered by expired quota windows; only applies when proactive checks are enabled |
 | `PI_USAGE_PROACTIVE` | `true` | Run startup, periodic, and expired-window network checks; set `false` for passive headers plus manual `/usage` only (unless Codex response refresh is explicitly enabled) |
 | `PI_USAGE_CODEX_RESPONSE_REFRESH` | same as `PI_USAGE_PROACTIVE` | Refresh Codex usage endpoint while Codex responses transfer data; useful because WebSocket transport has no usage headers |
@@ -442,7 +411,7 @@ Widget display uses pi-style extension config files:
 | `PI_USAGE_CODEX_CLI_FALLBACK` | `true` | Query the local Codex CLI (`account/rateLimits/read`) for the new `openai` Sign in with ChatGPT provider; set `false` to disable |
 | `PI_USAGE_CODEX_BIN` | `codex` | Codex CLI executable used by the OpenAI fallback |
 | `PI_USAGE_CODEX_CLI_TIMEOUT_MS` | `10000` | Timeout in milliseconds for each Codex CLI app-server attempt |
-| `PI_CODING_AGENT_DIR` | `~/.pi/agent` | pi agent directory used for `auth.json` and `pi-usage.json` lookup |
+| `PI_CODING_AGENT_DIR` | `~/.pi/agent` | pi agent directory used for `auth.json` lookup |
 | `ANTHROPIC_OAUTH_TOKEN` | unset | Optional Anthropic OAuth token override for Claude Pro/Max checks |
 | `ANTHROPIC_API_KEY` | unset | Optional Anthropic API key fallback for rate-limit checks |
 | `ANTHROPIC_AUTH_TOKEN` | unset | Bearer authentication for an Anthropic gateway configured in pi; requests remain bound to its resolved origin |

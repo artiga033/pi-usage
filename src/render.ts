@@ -584,31 +584,43 @@ function buildUsageReportLines(snapshot: UsageSnapshot, opts: UsageReportOptions
 	return lines;
 }
 
-// ───────── Widget ─────────
+// ───────── Inline Usage Panel ─────────
 
-export function buildUsageWidget(snapshot: UsageSnapshot, theme: Theme, loading: boolean): string[] {
-	const lines = buildUsageReportLines(snapshot, {
-		fmt: (color, text) => theme.fg(color, text),
-		bold: (text) => theme.bold(text),
-		useColor: true,
-	});
-	if (loading) {
-		lines.push(theme.fg("dim", DIVIDER));
-		lines.push(theme.fg("muted", "⚡ Checking usage limits..."));
-	}
-	return lines;
+export interface UsagePanelState {
+	loading: boolean;
+	completed?: number;
+	total?: number;
+	timedOut?: boolean;
+	width?: number;
 }
 
-// ───────── Startup Message ─────────
+export function buildUsagePanelLines(snapshot: UsageSnapshot, theme: Theme, state: UsagePanelState): string[] {
+	const borderWidth = Math.max(1, state.width ?? 40);
+	const border = theme.fg("accent", "─".repeat(borderWidth));
+	const lines = [
+		border,
+		...buildUsageReportLines(snapshot, {
+			fmt: (color, text) => theme.fg(color, text),
+			bold: (text) => theme.bold(text),
+			useColor: true,
+		}),
+	];
 
-export function buildStartupUsageMessage(snapshot: UsageSnapshot): string {
-	const lines = buildUsageReportLines(snapshot, {
-		fmt: (_color, text) => text,
-		bold: (text) => text,
-		useColor: false,
-	});
+	if (state.loading) {
+		const progress = state.total && state.total > 0
+			? ` (${state.completed ?? 0}/${state.total})`
+			: "";
+		lines.push(theme.fg("dim", DIVIDER));
+		lines.push(theme.fg("muted", `⚡ Checking usage limits...${progress}`));
+	} else if (state.timedOut) {
+		lines.push(theme.fg("dim", DIVIDER));
+		lines.push(theme.fg("warning", "⚠ Some usage checks timed out"));
+	}
 
-	return lines.join("\n");
+	lines.push(theme.fg("dim", DIVIDER));
+	lines.push(theme.fg("dim", state.loading ? "Esc close" : "Esc close · r refresh"));
+	lines.push(border);
+	return lines;
 }
 
 // ───────── Status Line ─────────

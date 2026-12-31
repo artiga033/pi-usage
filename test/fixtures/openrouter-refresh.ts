@@ -11,7 +11,9 @@ let command: RegisteredCommand["handler"] | undefined;
 let configured = true;
 let requests = 0;
 let footer = "";
-let widget = "";
+let panel: { render(width: number): string[]; handleInput(data: string): void; dispose?(): void } | undefined;
+let panelText = "";
+let panelSession: Promise<void> | undefined;
 const lookups: string[] = [];
 
 globalThis.fetch = async (url, init) => {
@@ -21,24 +23,31 @@ globalThis.fetch = async (url, init) => {
 	assert.equal(String(url), "https://openrouter.ai/api/v1/key");
 	return Response.json({ data: { usage_daily: 3.42, limit: 25, limit_remaining: 18.7, limit_reset: "monthly" } });
 };
+const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 const pi = {
-	registerFlag() {},
-	getFlag: (name: string) => name === "usage-widget",
 	on: (event: string, handler: unknown) => {
 		handlers.set(event, handler);
 		return () => { handlers.delete(event); };
 	},
 	registerCommand: (_name, options) => { command = options.handler; },
-} satisfies Pick<ExtensionAPI, "registerFlag" | "getFlag" | "on" | "registerCommand">;
+} satisfies Pick<ExtensionAPI, "on" | "registerCommand">;
 usageExtension(pi as unknown as ExtensionAPI);
 const ctx = {
 	hasUI: true,
 	model: { provider: "openrouter", id: "openrouter/auto" },
 	ui: {
-		theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text },
-		setWidget: (_id: string, lines: string[] | undefined) => { widget = lines?.join("\n") ?? ""; },
+		theme,
 		setStatus: (_id: string, text: string | undefined) => { footer = text ?? ""; },
-		notify() {},
+		custom: (factory: any) => new Promise<void>((resolve) => {
+			const tui = { requestRender: () => { if (panel) panelText = panel.render(80).join("\n"); } };
+			const keybindings = { matches: (data: string, kb: string) => kb === "tui.select.cancel" && data === "\x1b" };
+			panel = factory(tui, theme, keybindings, () => {
+				panel?.dispose?.();
+				panel = undefined;
+				resolve();
+			});
+			panelText = panel!.render(80).join("\n");
+		}),
 	},
 	modelRegistry: {
 		find: () => undefined,
@@ -55,10 +64,11 @@ async function emit<E extends ExtensionEvent>(event: E) {
 try {
 	await emit({ type: "session_start", reason: "new" });
 	assert.ok(command);
-	await command("", ctx);
+	panelSession = command("", ctx) as Promise<void>;
+	await setImmediate();
 	assert.equal(requests, 2);
 	assert.equal(footer, "");
-	assert.match(widget, /key: [█░]+/);
+	assert.match(panelText, /key: [█░]+/);
 	lookups.length = 0;
 	mock.timers.tick(2000);
 	await setImmediate();
@@ -69,10 +79,12 @@ try {
 	await setImmediate();
 	assert.equal(requests, proactive ? 4 : 2);
 	configured = false;
-	await command("", ctx);
+	panel!.handleInput("r");
+	await setImmediate();
 	assert.doesNotMatch(footer, /OpenRouter/);
-	assert.doesNotMatch(widget, /OpenRouter/);
+	assert.doesNotMatch(panelText, /OpenRouter/);
 } finally {
 	await emit({ type: "session_shutdown", reason: "quit" });
+	await panelSession;
 	mock.timers.reset();
 }

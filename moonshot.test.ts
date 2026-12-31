@@ -9,7 +9,7 @@ import {
 	parseMoonshotBalance,
 } from "./src/moonshot.ts";
 import {
-	buildStartupUsageMessage,
+	buildUsagePanelLines,
 	moonshotFooter,
 	renderMoonshot,
 	updateFooterStatus,
@@ -93,7 +93,8 @@ test("Moonshot report and footer show balance with only useful breakdown detail"
 	const low = renderMoonshot({ ...intl, availableBalance: 0, voucherBalance: 0, cashBalance: 0, available: false }, plain).join("\n");
 	assert.match(low, /balance too low/);
 	assert.equal(moonshotFooter({ ...intl, error: "HTTP 500" }, plain), "error");
-	assert.match(buildStartupUsageMessage({ moonshots: [usage], subscriptions: [] }), /Moonshot AI/);
+	const mockTheme = { fg: plain, bold: (text: string) => text } as any;
+	assert.match(buildUsagePanelLines({ moonshots: [usage], subscriptions: [] }, mockTheme, { loading: false }).join("\n"), /Moonshot AI/);
 
 	let status: string | undefined;
 	updateFooterStatus({

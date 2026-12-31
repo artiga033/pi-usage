@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { CHECK_TIMEOUT_MS } from "./src/config.ts";
 import { checkOpenRouterUsage, getOpenRouterAuth, openRouterResetAt, parseOpenRouterCredits, parseOpenRouterKey } from "./src/openrouter.ts";
-import { buildStartupUsageMessage, formatMoney, openRouterFooter, renderOpenRouter } from "./src/render.ts";
+import { buildUsagePanelLines, formatMoney, openRouterFooter, renderOpenRouter } from "./src/render.ts";
 import type { UsageContext } from "./src/types.ts";
 
 const plain = (_color: string, text: string) => text;
@@ -41,7 +41,9 @@ test("uncapped, partial, zero, exhausted, and malformed budgets", () => {
 	assert.equal(parseOpenRouterCredits({ data: { total_credits: 50 } }), undefined);
 });
 
-test("compact accounting footer and widget bar only for complete budget", () => {
+const mockTheme = { fg: plain, bold: (text: string) => text } as any;
+
+test("compact accounting footer and panel bar only for complete budget", () => {
 	const usage = { dailySpend: 3.42, budget: { used: 6.3, limit: 25 }, creditRemaining: 42.1 };
 	assert.equal(openRouterFooter(usage, plain), "$3.42/d,$6.30/$25,$42.10 left");
 	assert.equal(openRouterFooter({ dailySpend: 0.001 }, plain), "<$0.01/d");
@@ -50,7 +52,7 @@ test("compact accounting footer and widget bar only for complete budget", () => 
 	assert.equal(formatMoney(-1), "-$1.00");
 	assert.match(renderOpenRouter(usage, plain).join("\n"), /key: [█░]+ \$6.30\/\$25/);
 	assert.doesNotMatch(renderOpenRouter({ budget: { limit: 25 }, creditRemaining: 42 }, plain).join("\n"), /[█░]/);
-	assert.match(buildStartupUsageMessage({ openrouter: usage, subscriptions: [] }), /OpenRouter/);
+	assert.match(buildUsagePanelLines({ openrouter: usage, subscriptions: [] }, mockTheme, { loading: false }).join("\n"), /OpenRouter/);
 	assert.equal(openRouterFooter({ dailySpend: 3, dailyResetAt: 1, budget: { used: 5, limit: 25, resetAt: 1 } }, plain), "--/d,--/$25");
 	assert.doesNotMatch(renderOpenRouter({ budget: { used: 5, limit: 25, resetAt: 1 } }, plain).join("\n"), /[█░]/);
 	const colored = openRouterFooter({ budget: { limit: 0, used: 0 }, creditRemaining: 0 }, (color, text) => `<${color}>${text}</${color}>`);

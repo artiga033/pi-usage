@@ -17,7 +17,11 @@ let command: RegisteredCommand["handler"] | undefined;
 let requests = 0;
 let zaiRequests = 0;
 const authLookups: string[] = [];
-const widgets: string[][] = [];
+let panel: { render(width: number): string[]; handleInput(data: string): void; dispose?(): void } | undefined;
+let panelRenders = 0;
+let panelText = "";
+let panelSession: Promise<void> | undefined;
+let allowAuth = false;
 
 globalThis.fetch = async (url) => {
 	if (String(url) === "https://api.z.ai/api/monitor/usage/quota/limit") {
@@ -29,15 +33,14 @@ globalThis.fetch = async (url) => {
 	return Response.json({ usage: { limit: 100, used: 32, resetTime: "2026-01-01T00:00:00Z" } });
 };
 
+const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 const pi = {
-	registerFlag() {},
-	getFlag: (name: string) => name === "usage-widget",
 	on: (event: string, handler: unknown) => {
 		handlers.set(event, handler);
 		return () => { handlers.delete(event); };
 	},
 	registerCommand: (_name, options) => { command = options.handler; },
-} satisfies Pick<ExtensionAPI, "registerFlag" | "getFlag" | "on" | "registerCommand">;
+} satisfies Pick<ExtensionAPI, "on" | "registerCommand">;
 usageExtension(pi as unknown as ExtensionAPI);
 
 // Only the context members used by the extension are needed in this fixture.
@@ -45,13 +48,28 @@ const ctx = {
 	hasUI: true,
 	model: { provider: "kimi-coding", id: "kimi-for-coding" },
 	ui: {
-		theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text },
-		setWidget: (_id: string, lines: string[] | undefined) => { if (lines) widgets.push(lines); },
-		setStatus() {}, notify() {},
+		theme,
+		setStatus() {},
+		custom: (factory: any) => new Promise<void>((resolve) => {
+			const tui = { requestRender: () => {
+				if (panel) {
+					panelRenders += 1;
+					panelText = panel.render(80).join("\n");
+				}
+			} };
+			const keybindings = { matches: (data: string, kb: string) => kb === "tui.select.cancel" && data === "\x1b" };
+			panel = factory(tui, theme, keybindings, () => {
+				panel?.dispose?.();
+				panel = undefined;
+				resolve();
+			});
+			panelText = panel!.render(80).join("\n");
+		}),
 	},
 	modelRegistry: {
 		find: () => undefined,
 		getProviderAuth: async (provider: string) => {
+			if (!allowAuth) return undefined;
 			authLookups.push(provider);
 			const baseUrl = provider === "kimi-coding" ? "https://api.kimi.com/coding"
 				: provider === "zai" ? "https://api.z.ai/v1" : undefined;
@@ -75,9 +93,9 @@ async function tick(ms: number): Promise<void> {
 	await setImmediate();
 }
 
-function widgetText(): string {
-	assert.ok(widgets.length > 0);
-	return widgets.at(-1)!.join("\n");
+function renderText(): string {
+	assert.ok(panelRenders > 0);
+	return panelText;
 }
 
 try {
@@ -85,6 +103,12 @@ try {
 	await emit({ type: "session_start", reason: "new" });
 	await tick(1000);
 	assert.equal(requests, 0);
+	// Open the inline panel with an empty cache so the expiry tests below only
+	// observe the passive headers injected after this point.
+	assert.ok(command);
+	panelSession = command("", ctx) as Promise<void>;
+	await setImmediate();
+	allowAuth = true;
 	await emit({ type: "after_provider_response", status: 200, headers: {
 		"x-kimi-rolling-used-percent": "100",
 		"x-kimi-rolling-reset-at": String(Math.floor(Date.now() / 1000) + 2),
@@ -93,14 +117,14 @@ try {
 	// trigger a refresh here while the renderer still showed an unexpired window.
 	await tick(1000);
 	assert.equal(requests, 0, "no refresh before the reset boundary");
-	assert.match(widgetText(), /100%/);
-	assert.doesNotMatch(widgetText(), /stale/);
+	assert.match(renderText(), /100%/);
+	assert.doesNotMatch(renderText(), /stale/);
 
-	const rendersBefore = widgets.length;
+	const rendersBefore = panelRenders;
 	await tick(1000);
-	assert.ok(widgets.length > rendersBefore, "display still re-renders cached data");
-	assert.match(widgetText(), /stale/);
-	assert.doesNotMatch(widgetText(), /refreshing/);
+	assert.ok(panelRenders > rendersBefore, "display still re-renders cached data");
+	assert.match(renderText(), /stale/);
+	assert.doesNotMatch(renderText(), /refreshing/);
 	assert.equal(requests, proactive ? 1 : 0, "expired windows respect proactive mode");
 	assert.equal(zaiRequests, 0, "Kimi expiry must not check unrelated configured providers");
 	assert.deepEqual(authLookups, proactive ? ["kimi-coding"] : [], "only expired providers resolve auth");
@@ -117,11 +141,12 @@ try {
 	assert.equal(zaiRequests, proactive ? 1 : 0, "providers have independent expiry debounces");
 	await tick(300000);
 	assert.equal(requests, proactive ? 2 : 0, "debounce expiry respects proactive mode");
-	assert.ok(command);
-	await command("", ctx);
+	panel!.handleInput("r");
+	await setImmediate();
 	assert.equal(requests, proactive ? 3 : 1, "manual refresh remains available");
 	assert.equal(zaiRequests, proactive ? 2 : 1, "manual refresh still checks every configured provider");
 } finally {
 	await emit({ type: "session_shutdown", reason: "quit" });
+	await panelSession;
 	mock.timers.reset();
 }

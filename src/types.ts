@@ -293,7 +293,7 @@ export interface XiaomiUsage {
 	error?: string;
 }
 
-/** Cached usage of every provider, as consumed by the report/widget/footer renderers. */
+/** Cached usage of every provider, as consumed by the panel/footer renderers. */
 export interface UsageSnapshot {
 	openrouter?: OpenRouterUsage;
 	deepseek?: DeepSeekUsage;

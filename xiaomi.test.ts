@@ -16,7 +16,7 @@ import {
 import { checkSubscriptionUsageApi } from "./src/subscription-usage.ts";
 import { SUBSCRIPTION_PROVIDERS } from "./src/subscriptions.ts";
 import {
-	buildStartupUsageMessage,
+	buildUsagePanelLines,
 	updateFooterStatus,
 	renderXiaomi,
 	xiaomiFooter,
@@ -221,7 +221,8 @@ test("Xiaomi report and footer display total and useful balance breakdown", () =
 	assert.equal(xiaomiFooter({ error: "HTTP 500" }, plain), "error");
 	assert.equal(xiaomiFooter({}, plain), "");
 
-	assert.match(buildStartupUsageMessage({ xiaomi: usage, subscriptions: [] }), /Xiaomi/);
+	const mockTheme = { fg: plain, bold: (text: string) => text } as any;
+	assert.match(buildUsagePanelLines({ xiaomi: usage, subscriptions: [] }, mockTheme, { loading: false }).join("\n"), /Xiaomi/);
 	assert.match(renderXiaomi({ availableBalance: 0.5, currency: "CNY", available: false }, plain).join("\n"), /balance too low/);
 
 	let status: string | undefined;

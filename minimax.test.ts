@@ -15,7 +15,7 @@ import {
 	parseMinimaxTokenPlanWindows,
 } from "./src/minimax.ts";
 import {
-	buildStartupUsageMessage,
+	buildUsagePanelLines,
 	minimaxFooter,
 	renderMinimax,
 	updateFooterStatus,
@@ -23,6 +23,7 @@ import {
 import type { MinimaxAccountUsage, MinimaxTokenPlanUsage, UsageContext } from "./src/types.ts";
 
 const plain = (_color: string, text: string): string => text;
+const mockTheme = { fg: plain, bold: (text: string) => text } as any;
 const globalConfig = MINIMAX_PROVIDERS.find((config) => config.provider === "minimax")!;
 const cnConfig = MINIMAX_PROVIDERS.find((config) => config.provider === "minimax-cn")!;
 
@@ -155,7 +156,7 @@ test("MiniMax token plan handles status, unlimited windows, model selection, and
 		rolling: { usedPercent: 0, remainingPercent: 100, unlimited: true },
 		weekly: { usedPercent: 0, remainingPercent: 100, unlimited: true },
 	});
-	const unlimitedReport = buildStartupUsageMessage({
+	const unlimitedReport = buildUsagePanelLines({
 		minimax: [{
 			kind: "token-plan",
 			provider: "minimax",
@@ -166,7 +167,7 @@ test("MiniMax token plan handles status, unlimited windows, model selection, and
 			...unlimited.windows,
 		}],
 		subscriptions: [],
-	});
+	}, mockTheme, { loading: false }).join("\n");
 	assert.match(unlimitedReport, /rolling\s+unlimited/);
 	assert.match(unlimitedReport, /week\s+unlimited/);
 
@@ -426,7 +427,7 @@ test("MiniMax report and footer render token plan windows and useful balance det
 		currency: "CNY",
 		error: "HTTP 500",
 	}, plain), "error");
-	assert.match(buildStartupUsageMessage({ minimax: [tokenPlan, account], subscriptions: [] }), /MiniMax CN/);
+	assert.match(buildUsagePanelLines({ minimax: [tokenPlan, account], subscriptions: [] }, mockTheme, { loading: false }).join("\n"), /MiniMax CN/);
 
 	let status: string | undefined;
 	updateFooterStatus({

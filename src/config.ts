@@ -1,14 +1,7 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { UsageContext } from "./types.ts";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 // ───────── Constants ─────────
 
-export const WIDGET_ID = "pi-usage";
-export const USAGE_WIDGET_FLAG = "usage-widget";
-export const NO_USAGE_WIDGET_FLAG = "no-usage-widget";
-export const USAGE_CONFIG_FILE = "pi-usage.json";
 export const CHECK_TIMEOUT_MS = 15_000;
 export const MAX_BODY_BYTES = 512_000;
 export const OPENAI_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
@@ -76,43 +69,6 @@ export function parseBoolValue(value: string | undefined): boolean | undefined {
 
 export function agentDir(): string {
 	return getAgentDir();
-}
-
-export function usageConfigPath(): string {
-	return path.join(agentDir(), USAGE_CONFIG_FILE);
-}
-
-export function readJsonObject(filePath: string): Record<string, unknown> | undefined {
-	try {
-		if (!fs.existsSync(filePath)) return undefined;
-		const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-			? parsed as Record<string, unknown>
-			: undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-export function parseBoolSetting(value: unknown): boolean | undefined {
-	if (typeof value === "boolean") return value;
-	if (typeof value === "string") return parseBoolValue(value);
-	return undefined;
-}
-
-export function widgetSettingFromConfig(config: Record<string, unknown> | undefined): boolean | undefined {
-	if (!config) return undefined;
-	return parseBoolSetting(config.showWidget) ?? parseBoolSetting(config.widget);
-}
-
-export function readUsageWidgetSetting(ctx?: UsageContext): boolean | undefined {
-	let value = widgetSettingFromConfig(readJsonObject(usageConfigPath()));
-	const isProjectTrusted = typeof ctx?.isProjectTrusted === "function" && ctx.isProjectTrusted();
-	if (isProjectTrusted) {
-		const projectValue = widgetSettingFromConfig(readJsonObject(path.join(ctx.cwd, CONFIG_DIR_NAME, USAGE_CONFIG_FILE)));
-		if (projectValue !== undefined) value = projectValue;
-	}
-	return value;
 }
 
 export function extractAccountId(token: string): string | undefined {

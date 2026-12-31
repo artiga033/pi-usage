@@ -3,9 +3,7 @@
  *
  * Checks Codex, Anthropic, GitHub Copilot, OpenCode Go/Zen,
  * compatible subscription usage limits, OpenRouter spending, and balance accounting at startup.
- * Displays a startup report by default; persistent widget is opt-in.
- *
- * Also provides `/usage` command to refresh on demand.
+ * Updates the footer status line automatically and provides an inline `/usage` panel.
  *
  * Setup:
  *   Codex:        Uses OAuth token from pi's auth.json (same as openai-codex provider)
@@ -30,17 +28,13 @@ import {
 	CODEX_RESPONSE_REFRESH_SECONDS,
 	EXPIRED_REFRESH_DEBOUNCE_MS,
 	GITHUB_COPILOT_PROVIDER,
-	NO_USAGE_WIDGET_FLAG,
 	OPENAI_CODEX_PROVIDER,
 	OPENAI_PROVIDER,
 	OPENAI_USAGE_SETTINGS_URL,
 	OPENCODE_GO_PROVIDER,
 	PROACTIVE_REFRESH_ENABLED,
 	UI_REFRESH_SECONDS,
-	USAGE_WIDGET_FLAG,
-	WIDGET_ID,
 	codexCliFallbackEnabled,
-	readUsageWidgetSetting,
 } from "./src/config.ts";
 import { checkOpenRouterUsage, getOpenRouterAuth, OPENROUTER_PROVIDER } from "./src/openrouter.ts";
 import { checkDeepSeekUsage, getDeepSeekAuth, DEEPSEEK_PROVIDER } from "./src/deepseek.ts";
@@ -72,8 +66,7 @@ import {
 } from "./src/subscription-usage.ts";
 import { getSubscriptionProviderConfig, SUBSCRIPTION_PROVIDERS } from "./src/subscriptions.ts";
 import {
-	buildStartupUsageMessage,
-	buildUsageWidget,
+	buildUsagePanelLines,
 	updateFooterStatus,
 } from "./src/render.ts";
 
@@ -200,18 +193,12 @@ function refreshIsAuthoritative(result: { status: string }): boolean {
 
 // ───────── Extension ─────────
 
-export default function (pi: ExtensionAPI) {
-	pi.registerFlag(USAGE_WIDGET_FLAG, {
-		description: "Display pi-usage as a persistent widget above the editor",
-		type: "boolean",
-		default: false,
-	});
-	pi.registerFlag(NO_USAGE_WIDGET_FLAG, {
-		description: "Disable the pi-usage persistent widget for this run",
-		type: "boolean",
-		default: false,
-	});
+interface ActivePanel {
+	requestRender: () => void;
+	close: () => void;
+}
 
+export default function (pi: ExtensionAPI) {
 	// Cached usage per provider.
 	let codexUsage: CodexUsage | undefined;
 	let openaiUsage: OpenAIUsage | undefined;
@@ -227,7 +214,10 @@ export default function (pi: ExtensionAPI) {
 
 	// Refresh bookkeeping.
 	let isLoading = false;
-	let widgetLoading = false;
+	let refreshCompleted = 0;
+	let refreshTotal = 0;
+	let refreshTimedOut = false;
+	let activePanel: ActivePanel | undefined;
 	let refreshTimer: TimerHandle | undefined;
 	let displayTimer: TimerHandle | undefined;
 	let startupDelayTimer: TimerHandle | undefined;
@@ -286,12 +276,6 @@ export default function (pi: ExtensionAPI) {
 		return providers;
 	}
 
-	function isUsageWidgetEnabled(ctx: UsageContext): boolean {
-		if (pi.getFlag(NO_USAGE_WIDGET_FLAG) === true) return false;
-		if (pi.getFlag(USAGE_WIDGET_FLAG) === true) return true;
-		return readUsageWidgetSetting(ctx) ?? false;
-	}
-
 	function subscriptionUsageList(): SubscriptionUsage[] {
 		return SUBSCRIPTION_PROVIDERS
 			.map((config) => subscriptionUsages.get(config.provider))
@@ -326,15 +310,11 @@ export default function (pi: ExtensionAPI) {
 		};
 	}
 
-	function renderCachedUsage(ctx: UsageContext, loading = false, selectedProvider?: string): void {
+	function renderCachedUsage(ctx: UsageContext, selectedProvider?: string): void {
 		if (!ctx.hasUI) return;
 		const snapshot = currentSnapshot();
-		if (isUsageWidgetEnabled(ctx)) {
-			ctx.ui.setWidget(WIDGET_ID, buildUsageWidget(snapshot, ctx.ui.theme, loading));
-		} else {
-			ctx.ui.setWidget(WIDGET_ID, undefined);
-		}
 		updateFooterStatus(ctx, snapshot, selectedProvider ?? ctx.model?.provider);
+		activePanel?.requestRender();
 	}
 
 	function clearCodexUsage(): void {
@@ -369,7 +349,7 @@ export default function (pi: ExtensionAPI) {
 				if (!codexAuth) {
 					if (passiveHeaderRevision(OPENAI_CODEX_PROVIDER) === passiveRevision) {
 						clearCodexUsage();
-						renderCachedUsage(ctx, widgetLoading);
+						renderCachedUsage(ctx);
 					}
 					return;
 				}
@@ -382,8 +362,7 @@ export default function (pi: ExtensionAPI) {
 						? result.usage
 						: mergeConcurrentFields(result.usage, before, codexUsage, CODEX_REFRESH_FIELDS);
 					codexUsage = normalizeCodexResetTimes(usage);
-					widgetLoading = false;
-					renderCachedUsage(ctx, false);
+					renderCachedUsage(ctx);
 				}
 			} catch {
 				// Best-effort scheduled refresh; keep cached values on failure.
@@ -399,25 +378,16 @@ export default function (pi: ExtensionAPI) {
 		providers?: ReadonlySet<string>,
 	): Promise<void> {
 		if (!ctx.hasUI) return;
-		if (isLoading) {
-			if (trigger !== "auto") ctx.ui.notify("Usage check already in progress", "info");
-			return;
-		}
+		if (isLoading) return;
 		isLoading = true;
+		refreshCompleted = 0;
+		refreshTotal = 0;
+		refreshTimedOut = false;
 		const generation = sessionGeneration;
 		const controller = new AbortController();
-		let refreshTimedOut = false;
 		refreshController = controller;
 
 		try {
-			const showWidget = isUsageWidgetEnabled(ctx);
-			const showStartupReport = !showWidget && trigger !== "auto";
-			widgetLoading = showWidget && trigger !== "auto";
-
-			// Show loading state for user-triggered checks; keep cached values during auto refresh.
-			renderCachedUsage(ctx, widgetLoading);
-			if (showStartupReport) ctx.ui.notify("⚡ Checking usage limits...", "info");
-
 			const checks: Promise<void>[] = [];
 			const signal = controller.signal;
 
@@ -435,10 +405,12 @@ export default function (pi: ExtensionAPI) {
 				onUnavailable?: () => void,
 			): void => {
 				if (providers && !providers.has(provider)) return;
+				refreshTotal += 1;
 				const passiveRevision = passiveHeaderRevision(provider);
 				const before = current();
 				checks.push(runIsolatedTask(check, CHECK_TIMEOUT_MS * 2, signal).then((outcome) => {
 					if (signal.aborted || generation !== sessionGeneration) return;
+					refreshCompleted += 1;
 					if (outcome.status === "timed_out") {
 						refreshTimedOut = true;
 					} else if (outcome.status === "fulfilled") {
@@ -460,8 +432,8 @@ export default function (pi: ExtensionAPI) {
 							apply(reconcileResult ? reconcileResult(result, merged) : merged);
 						}
 					}
-					// Expose completed providers while slower checks are still running.
-					renderCachedUsage(ctx, widgetLoading);
+					// Expose completed providers immediately while slower checks are still running.
+					renderCachedUsage(ctx);
 				}));
 			};
 
@@ -706,25 +678,82 @@ export default function (pi: ExtensionAPI) {
 				() => { xiaomiUsage = undefined; },
 			);
 
+			// Show initial loading progress once all scheduled checks are counted.
+			renderCachedUsage(ctx);
+
 			await Promise.allSettled(checks);
-
-			if (generation !== sessionGeneration) return;
-
-			// Update display with results.
-			widgetLoading = false;
-			renderCachedUsage(ctx, false);
-			if (signal.aborted) return;
-			if (refreshTimedOut && trigger !== "auto") {
-				ctx.ui.notify("Some usage checks timed out", "warning");
-			}
-			if (!isUsageWidgetEnabled(ctx) && trigger !== "auto") {
-				ctx.ui.notify(buildStartupUsageMessage(currentSnapshot()), "info");
-			}
 		} finally {
 			if (refreshController === controller) refreshController = undefined;
-			widgetLoading = false;
 			isLoading = false;
+			if (!controller.signal.aborted && generation === sessionGeneration) {
+				renderCachedUsage(ctx);
+			}
 		}
+	}
+
+	async function showUsagePanel(ctx: UsageContext): Promise<void> {
+		if (!ctx.hasUI) return;
+		if (activePanel) {
+			activePanel.requestRender();
+			return;
+		}
+		let cancelledStartupDelay = false;
+		if (startupDelayTimer !== undefined) {
+			startupDelayTimer = stopTimer(startupDelayTimer);
+			isLoading = false;
+			cancelledStartupDelay = true;
+		}
+		const generation = sessionGeneration;
+		await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
+			let disposed = false;
+			const panel: ActivePanel = {
+				requestRender: () => {
+					if (!disposed) tui.requestRender();
+				},
+				close: () => {
+					if (activePanel === panel) activePanel = undefined;
+					done(undefined);
+				},
+			};
+			activePanel = panel;
+
+			if (!isLoading) {
+				const pending = refreshUsage(ctx, "manual");
+				if (cancelledStartupDelay) {
+					void pending.then(() => {
+						if (generation === sessionGeneration) startTimers(ctx, generation);
+					});
+				}
+			} else {
+				panel.requestRender();
+			}
+
+			return {
+				render(width: number): string[] {
+					return buildUsagePanelLines(currentSnapshot(), theme, {
+						loading: isLoading,
+						completed: refreshCompleted,
+						total: refreshTotal,
+						timedOut: refreshTimedOut,
+						width,
+					});
+				},
+				handleInput(data: string): void {
+					if (keybindings.matches(data, "tui.select.cancel") || data === "\x1b" || data === "\x03") {
+						panel.close();
+						return;
+					}
+					if ((data === "r" || data === "R") && !isLoading) {
+						void refreshUsage(ctx, "manual");
+					}
+				},
+				invalidate(): void {},
+				dispose(): void {
+					disposed = true;
+					if (activePanel === panel) activePanel = undefined;
+				},
+			};
+		});
 	}
 
 	function startTimers(ctx: UsageContext, generation: number = sessionGeneration): void {
@@ -742,7 +771,7 @@ export default function (pi: ExtensionAPI) {
 		displayTimer = stopTimer(displayTimer);
 		displayTimer = setInterval(() => {
 			if (generation !== sessionGeneration) return;
-			renderCachedUsage(ctx, widgetLoading);
+			renderCachedUsage(ctx);
 
 			// A window past its reset time shows stale data; refresh promptly
 			// (debounced) instead of waiting for the next auto refresh tick.
@@ -850,15 +879,14 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		if (updated) {
-			widgetLoading = false;
-			renderCachedUsage(ctx, false);
+			renderCachedUsage(ctx);
 		}
 	});
 
 	// ── Update footer immediately when selected model changes ──
 	pi.on("model_select", (event, ctx) => {
 		if (!ctx.hasUI) return;
-		renderCachedUsage(ctx, widgetLoading, event.model.provider);
+		renderCachedUsage(ctx, event.model.provider);
 	});
 
 	// ── Mark Codex activity; refresh usage at most once per activity window ──
@@ -908,15 +936,18 @@ export default function (pi: ExtensionAPI) {
 		refreshController = undefined;
 		codexResponseRefreshController?.abort();
 		codexResponseRefreshController = undefined;
-		widgetLoading = false;
+		activePanel?.close();
+		refreshCompleted = 0;
+		refreshTotal = 0;
+		refreshTimedOut = false;
 		isLoading = false;
 	});
 
 	// ── /usage command ──
 	pi.registerCommand("usage", {
-		description: "Refresh usage from read-only quota and balance endpoints; providers without one rely on response headers from normal messages",
+		description: "Open the inline usage panel and refresh read-only quota and balance endpoints",
 		handler: async (_args, ctx) => {
-			await refreshUsage(ctx, "manual");
+			await showUsagePanel(ctx);
 		},
 	});
 }
